@@ -1,0 +1,98 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# 环境与密钥（.env 永不入库；模板文件显式放行）
+.env
+.env.*
+!.env.example
+!deploy/.env.production.example
+*.pem
+*.key
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+.htpasswd
+
+# 证书解压目录（阿里云 zip 解出来的东西，私钥在内；即使 *.pem/*.key 已忽略也整目录挡掉）
+/ssl/
+
+# 数据库导出与打包产物（含密钥/数据，别提交）
+*.sql
+*.sql.gz
+*.dump
+job-copilot-*.tar.gz
+
+# 个人分析产物（简历/JD 分析输出，不随仓库发布）
+backend/*_answer.txt
+
+# 前端
+node_modules/
+dist/
+
+# IDE
+.idea/
+.vscode/
+
+# 运行时产物（源数据入库，产物不入库）
+backend/resources/uploads/
+backend/resources/faiss_index_uploads/
+backend/resources/parsed_docs/
+backend/resources/generated_docs/
+backend/resources/faiss_index_knowledge/
+backend/resources/chat_history.json
+
+# 日志与临时文件
+*.log
+*.tmp
+p2_tmp/
+# 验收证据例外：results/<运行名>/logs/ 下的命令日志是验收材料的一部分，
+# 被 *.log 静默忽略过一次（W0/W1 的 13 份日志差点只留本机），这里显式放行。
+!docs/acceptance-*/results/**/logs/*.log
+!docs/acceptance-*/round*/results/**/logs/*.log
+# 隔离验收实例的临时数据库凭据仅保留在本机。
+docs/acceptance-*/**/.*_container_creds
+
+# 部署产物（导出包、发布包、清单，见 deploy/部署指南.md）
+deploy/_artifacts/
+.release-manifest.txt
+
+# 工作笔记（本地会话数据，不入库）
+.workbuddy/
+
+# 项目文档（仅保留在本地，不纳入版本跟踪）
+/docs/
+
+/prompt/
+
+# 测试素材：源文件（真实简历/JD 文本）入库，运行输出与验证截图不入库
+tools/fixtures/last-run.json
+tools/fixtures/*.png
+
+# 个人求职材料（导学/面经/讲解 ppt，本人私用，不随仓库发布）
+/导学-求职助手.md
+/面经-求职助手.md
+/求职助手Agent平台-面试讲解*/
+docs/面试讲解-JobCopilot项目亮点.pptx
+
+# 压测报告与数据（结论入 docs，原始产出不入库）
+docs/2026-10-26-压测*.md
+tools/loadtest/reports/
+
+# 检索评测的 FAISS 索引缓存（语料与标注入库，派生产物不入库）
+backend/.eval_cache/
+
+# Local SQLite data and private handoff notes.
+/backend/data/
+/HANDOFF_TO_QWEN.md
+/HANDOVER-*.md
+
+# Service-owned FAISS files and integrity keys
+**/index.hmac
+**/.index-signing-key
