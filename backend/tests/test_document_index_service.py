@@ -104,11 +104,11 @@ class DocumentIndexServiceTest(unittest.TestCase):
             "文件名：b.txt\n今天天气不错",
             "文件名：c.txt\n数据库索引使用 B+ 树",
         ]
-        service._bm25_indexes["conv_1"] = {
+        service._bm25_indexes.put("conv_1", {
             "bm25": BM25Okapi([service._tokenize(text) for text in texts]),
             "texts": texts,
             "metadatas": [{"original_name": "a.txt"}, {"original_name": "b.txt"}, {"original_name": "c.txt"}],
-        }
+        })
 
         docs = service._bm25_retrieve("conv_1", "装饰器", k=2)
 

@@ -9,7 +9,9 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
+
+from app.services.bm25_index import BM25Cache, build_bm25
 
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
@@ -21,6 +23,9 @@ from app.services.index_integrity import save_trusted_index, trusted_index_exist
 from app.utils import ResourceUtils
 
 logger = logging.getLogger(__name__)
+
+# 单 worker 下只允许一个会话索引写入，失败回退全量重建时允许重入。
+index_write_lock = threading.RLock()
 
 
 def normalize_for_dedup(text: str) -> str:
@@ -133,17 +138,15 @@ def cleanup_stale_tmp_indexes(max_age_seconds: int = 3600) -> int:
 @dataclass
 class DocumentIndexService:
     builtin_knowledge_service: Any | None = None
-    _bm25_indexes: dict[str, Any] = field(default_factory=dict)
+    indexed_document_ids: Callable[[str], set[str]] | None = None
+    _bm25_indexes: BM25Cache = field(default_factory=BM25Cache, init=False)
 
     def __post_init__(self):
         self.embeddings = None
         self.public_db = None
         self._bge_reranker = None
-        # 会话级写锁：重建/追加/删除互斥，读检索不加锁（ISSUE-11）。
-        # RLock 是因为 add_document_to_index 失败会退回 rebuild（同线程重入）。
-        # 锁按会话惰性创建，会话数多时只是小对象常驻，不做回收。
-        self._locks: dict[str, threading.RLock] = {}
-        self._locks_guard = threading.Lock()
+        # 固定数量的分段锁，避免为每个历史会话永久保留锁。
+        self._locks = tuple(threading.RLock() for _ in range(64))
         # FAISS 对象 LRU 缓存（conversation_index_cache_size>0 才启用）：
         # 键 conversation_id，值 (index.faiss mtime_ns, FAISS 对象)
         self._index_cache: OrderedDict[str, tuple[int, Any]] = OrderedDict()
@@ -155,7 +158,7 @@ class DocumentIndexService:
 
     def rebuild_conversation_index(self, conversation_id: str, documents: list[dict]) -> dict:
         # 并发重建同一会话时 rmtree+rename 会竞态出损坏索引：整个函数体在会话锁内（ISSUE-11）
-        with self._conversation_lock(conversation_id):
+        with index_write_lock, self._conversation_lock(conversation_id):
             return self._rebuild_conversation_index_locked(conversation_id, documents)
 
     def _rebuild_conversation_index_locked(self, conversation_id: str, documents: list[dict]) -> dict:
@@ -172,7 +175,7 @@ class DocumentIndexService:
             if os.path.isdir(index_dir):
                 shutil.rmtree(index_dir)
             os.makedirs(index_dir, exist_ok=True)
-            self._bm25_indexes.pop(conversation_id, None)
+            self._bm25_indexes.invalidate(conversation_id)
             self._cache_invalidate(conversation_id)
             return {"chunk_count": 0}
 
@@ -188,13 +191,13 @@ class DocumentIndexService:
             shutil.rmtree(index_dir)
         os.rename(tmp_dir, index_dir)
         # 清理缓存的 BM25 索引与 FAISS 对象缓存，重建后重新生成
-        self._bm25_indexes.pop(conversation_id, None)
+        self._bm25_indexes.invalidate(conversation_id)
         self._cache_invalidate(conversation_id)
         return {"chunk_count": len(texts)}
 
     def add_document_to_index(self, conversation_id: str, document: dict, all_documents: list[dict]) -> dict:
         # 与 rebuild/delete 互斥（ISSUE-11）；内部失败退回 rebuild，RLock 允许重入
-        with self._conversation_lock(conversation_id):
+        with index_write_lock, self._conversation_lock(conversation_id):
             return self._add_document_to_index_locked(conversation_id, document, all_documents)
 
     def _add_document_to_index_locked(self, conversation_id: str, document: dict, all_documents: list[dict]) -> dict:
@@ -261,7 +264,7 @@ class DocumentIndexService:
                 if os.path.isdir(index_dir):
                     shutil.rmtree(index_dir)
                 os.rename(tmp_dir, index_dir)
-                self._bm25_indexes.pop(conversation_id, None)
+                self._bm25_indexes.invalidate(conversation_id)
                 self._cache_invalidate(conversation_id)
                 return {"chunk_count": len(texts), "mode": "incremental"}
             except Exception:
@@ -541,6 +544,13 @@ class DocumentIndexService:
         # 第二路：BM25 关键词检索
         bm25_docs = self._bm25_retrieve(conversation_id, query, k=limit * 2)
 
+        # 在送往远端重排之前过滤两路候选，RRF 回退也只能看到有效文档。
+        # 应用工厂注入数据库查询，离线评测可直接使用独立索引。
+        if self.indexed_document_ids is not None:
+            valid = self.indexed_document_ids(conversation_id)
+            vector_docs = [doc for doc in vector_docs if doc.metadata.get("document_id") in valid]
+            bm25_docs = [doc for doc in bm25_docs if doc.metadata.get("document_id") in valid]
+
         # 合并去重。开关开启时按规范化内容哈希去重（ISSUE-08）：文件名前缀/空白/
         # 大小写不同的同文分片也会被合并；关闭时保持原有 page_content 精确去重。
         if settings.rag_dedup_enabled:
@@ -662,68 +672,15 @@ class DocumentIndexService:
         return docs
 
     def _get_or_build_bm25_index(self, conversation_id: str) -> dict | None:
-        """获取或构建 BM25 索引（缓存到实例变量）。"""
-        if conversation_id in self._bm25_indexes:
-            return self._bm25_indexes[conversation_id]
-
-        # 从 FAISS 索引文件中读取存储的文本
-        index_dir = self._get_conversation_index_dir(conversation_id)
-        if not os.path.isdir(index_dir):
-            return None
-
-        try:
-            import pickle
-            texts = []
-            metadatas = []
-            # FAISS 持久化时会在同一目录生成 index.pkl
-            store_path = os.path.join(index_dir, "index.pkl")
-            if trusted_index_exists(index_dir):
-                with open(store_path, "rb") as f:
-                    store_data = pickle.load(f)
-                for doc in self._extract_store_documents(store_data):
-                    if isinstance(doc, dict):
-                        page_content = doc.get("page_content", "")
-                        metadata = doc.get("metadata", {})
-                    else:
-                        page_content = getattr(doc, "page_content", "")
-                        metadata = getattr(doc, "metadata", {}) or {}
-                    if page_content:
-                        texts.append(page_content)
-                        metadatas.append(metadata)
-
-            if not texts:
-                logger.warning("无法从 index.pkl 加载文本，跳过 BM25 索引构建")
-                return None
-
-            from rank_bm25 import BM25Okapi
-            tokenized_corpus = [self._tokenize(t) for t in texts]
-            bm25 = BM25Okapi(tokenized_corpus)
-            self._bm25_indexes[conversation_id] = {
-                "bm25": bm25,
-                "texts": texts,
-                "metadatas": metadatas,
-            }
-            return self._bm25_indexes[conversation_id]
-        except Exception as exc:
-            logger.warning("构建 BM25 索引失败: %s", exc)
-            return None
-
-    @staticmethod
-    def _extract_store_documents(store_data: Any) -> list[Any]:
-        """从 FAISS save_local 的序列化数据中提取文档对象列表。
-
-        index.pkl 的实际结构是 (docstore, index_to_docstore_id) 元组，
-        文档本体存放在 InMemoryDocstore 的 _dict 中；同时兼容旧的
-        文档列表 / 单个字典两种序列化形态。
-        """
-        if isinstance(store_data, tuple) and len(store_data) == 2:
-            raw_docs = getattr(store_data[0], "_dict", None)
-            return list(raw_docs.values()) if isinstance(raw_docs, dict) else []
-        if isinstance(store_data, list):
-            return store_data
-        if isinstance(store_data, dict):
-            return [store_data]
-        return []
+        # 与同会话写入互斥，避免重建前的旧对象在失效后重新进入缓存。
+        with self._conversation_lock(conversation_id):
+            cached = self._bm25_indexes.get(conversation_id)
+            if cached is not None:
+                return cached
+            data = build_bm25(self._get_conversation_index_dir(conversation_id), self._tokenize)
+            if data is not None:
+                self._bm25_indexes.put(conversation_id, data)
+            return data
 
     @staticmethod
     def _tokenize(text: str) -> list[str]:
@@ -1016,7 +973,7 @@ class DocumentIndexService:
             index_dir = self._get_conversation_index_dir(conversation_id)
             if os.path.isdir(index_dir):
                 shutil.rmtree(index_dir)
-            self._bm25_indexes.pop(conversation_id, None)
+            self._bm25_indexes.invalidate(conversation_id)
             self._cache_invalidate(conversation_id)
 
     def _chunk_text(self, content: str) -> list[str]:
@@ -1041,13 +998,7 @@ class DocumentIndexService:
         return self.embeddings
 
     def _conversation_lock(self, conversation_id: str) -> threading.RLock:
-        """取（或惰性创建）会话写锁，保护 rebuild/add/delete 的互斥执行。"""
-        with self._locks_guard:
-            lock = self._locks.get(conversation_id)
-            if lock is None:
-                lock = threading.RLock()
-                self._locks[conversation_id] = lock
-            return lock
+        return self._locks[hash(conversation_id) % len(self._locks)]
 
     def _load_conversation_db(self, conversation_id: str):
         """读检索入口。conversation_index_cache_size>0 时走 LRU 缓存：

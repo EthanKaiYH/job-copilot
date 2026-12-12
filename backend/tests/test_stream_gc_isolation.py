@@ -154,7 +154,7 @@ def test_gc_finalization_does_not_touch_victim_request_transaction(
 
     # chat_stream 的 first 字典同时被内层 _stream_first_round 引用，形成真实生产
     # 生成器环。弱引用不延长生命周期；anchor 是唯一的外部强引用。
-    stream.gi_frame.f_locals["first"]["_gc_cycle"] = stream
+    stream.gi_yieldfrom.gi_frame.f_locals["first"]["_gc_cycle"] = stream
     finalized_in = []
     stream_ref = weakref.ref(stream, lambda _ref: finalized_in.append(threading.get_ident()))
     anchor = [stream]

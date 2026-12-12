@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass
 
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.orm import declarative_base, scoped_session, sessionmaker
+from sqlalchemy.orm import Session, declarative_base, scoped_session, sessionmaker
 
 from app.core.config import settings
 
@@ -193,9 +193,8 @@ class DatabaseManager:
         )
         try:
             bind = template.get_bind()
-            return sessionmaker(
-                bind=bind, autoflush=False, autocommit=False, expire_on_commit=False
-            )()
+            # 复用 Session 类型，避免每次查询/收尾都建立新工厂和动态子类。
+            return Session(bind=bind, autoflush=False, expire_on_commit=False)
         finally:
             if created_scoped:
                 cls.remove_session()

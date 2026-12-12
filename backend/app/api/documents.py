@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile
 
+from app.services.document_index_service import index_write_lock
 from app.core.config import settings
 from app.core.deps import (
     get_conversation_store_service,
@@ -46,16 +48,18 @@ def upload_document(
     store_service.ensure_conversation_writable(conversation_id, owner_key=owner_key)
 
     parsed_document = get_document_parser_service().save_and_parse(conversation_id, file)
-    document = store_service.bind_document(conversation_id, parsed_document, status="parsed")
-    try:
-        documents = store_service.get_conversation_documents(conversation_id)
-        # A12：增量追加新文档，不再对全部文档重复 embedding；
-        # 无索引/追加失败时服务内部自动退回全量重建
-        get_document_index_service().add_document_to_index(conversation_id, document, documents)
-        document = store_service.update_document_status(document["document_id"], "indexed")
-    except Exception:
-        store_service.update_document_status(document["document_id"], "failed")
-        raise
+    # 取文档快照与发布索引共用写锁，避免并发上传/删除用过期列表覆盖新索引。
+    with index_write_lock:
+        document = store_service.bind_document(conversation_id, parsed_document, status="parsed")
+        try:
+            documents = store_service.get_conversation_documents(conversation_id)
+            # A12：增量追加新文档，不再对全部文档重复 embedding；
+            # 无索引/追加失败时服务内部自动退回全量重建
+            get_document_index_service().add_document_to_index(conversation_id, document, documents)
+            document = store_service.update_document_status(document["document_id"], "indexed")
+        except Exception:
+            store_service.update_document_status(document["document_id"], "failed")
+            raise
 
     _create_resume_version(conversation_id, document, parsed_document)
     _schedule_profile_extraction(background_tasks, conversation_id, parsed_document)
@@ -70,17 +74,26 @@ def delete_document(payload: DeleteDocumentRequest, owner_key: str = Depends(get
 
     store_service = get_conversation_store_service()
     # 第三层授权：入参是 document_id，服务内部回查父会话判归属
-    document = store_service.remove_document(document_id, owner_key=owner_key)
-    _safe_delete(document.get("stored_path"))
-    _safe_delete(document.get("parsed_text_path"))
-
-    remaining_documents = store_service.get_conversation_documents(document["conversation_id"])
-    if remaining_documents:
-        get_document_index_service().rebuild_conversation_index(
-            document["conversation_id"], remaining_documents
-        )
-    else:
-        get_document_index_service().delete_conversation_index(document["conversation_id"])
+    with index_write_lock:
+        document = store_service.remove_document(document_id, owner_key=owner_key)
+        _safe_delete(document.get("stored_path"))
+        _safe_delete(document.get("parsed_text_path"))
+        cid = document["conversation_id"]
+        index = get_document_index_service()
+        remaining = store_service.get_conversation_documents(cid)
+        if remaining:
+            try:
+                index.rebuild_conversation_index(cid, remaining)
+            except Exception:
+                # 删除已提交，旧索引必须失效。下次上传因无索引自动全量重建。
+                logging.getLogger(__name__).exception("删除文档后重建索引失败，清理旧索引")
+                index.delete_conversation_index(cid)
+                return ok(
+                    {"document_id": document_id}, message="删除成功",
+                    warnings=["文档已删除，索引重建失败，剩余文档暂不可检索，下次上传将重建索引"],
+                )
+        else:
+            index.delete_conversation_index(cid)
 
     return ok({"document_id": document_id}, message="删除成功")
 

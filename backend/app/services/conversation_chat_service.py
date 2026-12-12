@@ -1,36 +1,17 @@
 from __future__ import annotations
 
-import concurrent.futures
-import contextvars
 import json
 import logging
 import os
 import re
-import threading
 import time
+from threading import RLock
 from app.core.stream_lifecycle import current_stream_lifecycle
+from app.services.agent_runtime import execute_tool, limit_chat, limit_stream
 from dataclasses import dataclass, field
 from typing import Any
 
 logger = logging.getLogger(__name__)
-
-# 单工具超时的固有限制：Python 线程无法强杀，超时放弃等待后，该工具线程仍会
-# 在后台把调用跑完（结果被丢弃）。为防止慢工具被反复触发把线程拖爆，这里按
-# 工具名维护"放弃中"线程计数：同一工具已有 _ABANDONED_THREAD_LIMIT 个在后台时，
-# 新调用直接返回"工具暂时不可用"。线程真正结束时（done callback）计数减一。
-_ABANDONED_TOOL_THREADS: dict[str, int] = {}
-_ABANDONED_LOCK = threading.Lock()
-_ABANDONED_THREAD_LIMIT = 2
-
-
-def _release_abandoned_tool_thread(name: str) -> None:
-    with _ABANDONED_LOCK:
-        count = _ABANDONED_TOOL_THREADS.get(name, 0)
-        if count <= 1:
-            _ABANDONED_TOOL_THREADS.pop(name, None)
-        else:
-            _ABANDONED_TOOL_THREADS[name] = count - 1
-
 
 def _clip_tool_result(content: Any) -> Any:
     """工具结果回灌模型前的长度预算（issue-04）：tool_result_max_chars，0 = 不限。
@@ -163,6 +144,7 @@ class ConversationChatService:
     _TOOL_RESULT_PREVIEW_CHARS = 1200
 
     def __post_init__(self):
+        self._client_lock = RLock()
         self.qa_llm = None
         self.agent_llm = None
         self.vl_llm = None
@@ -177,29 +159,31 @@ class ConversationChatService:
 
     def _get_qa_llm(self):
         """按本次请求所选模型取问答客户端（build_chat_llm 有 lru_cache，按模型切换近乎零成本）。"""
-        model = current_chat_model()
-        if self.qa_llm is None or self._qa_llm_model != model:
-            # Agent 主模型单次输出上限：0 = 不设（保持现状），因为长 HTML 工具参数
-            # 可能很长。该值是进程级常量，不参与按模型名建的缓存键，不影响缓存正确性。
-            max_tokens = settings.agent_max_output_tokens or None
-            self.qa_llm = build_chat_llm(
-                streaming=True,
-                model=model,
-                temperature=0.8,
-                top_p=0.7,
-                max_tokens=max_tokens,
-            )
-            self._qa_llm_model = model
-        return self.qa_llm
+        with self._client_lock:
+            model = current_chat_model()
+            if self.qa_llm is None or self._qa_llm_model != model:
+                # Agent 主模型单次输出上限：0 = 不设（保持现状），因为长 HTML 工具参数
+                # 可能很长。该值是进程级常量，不参与按模型名建的缓存键，不影响缓存正确性。
+                max_tokens = settings.agent_max_output_tokens or None
+                self.qa_llm = build_chat_llm(
+                    streaming=True,
+                    model=model,
+                    temperature=0.8,
+                    top_p=0.7,
+                    max_tokens=max_tokens,
+                )
+                self._qa_llm_model = model
+            return self.qa_llm
 
     def _get_agent_llm(self):
         """按本次请求所选模型取绑定工具后的 Agent 客户端。"""
-        model = current_chat_model()
-        if self.agent_llm is None or self._agent_llm_model != model:
-            self._ensure_initialized()
-            self.agent_llm = self._get_qa_llm().bind_tools(self.tools)
-            self._agent_llm_model = model
-        return self.agent_llm
+        with self._client_lock:
+            model = current_chat_model()
+            if self.agent_llm is None or self._agent_llm_model != model:
+                self._ensure_initialized()
+                self.agent_llm = self._get_qa_llm().bind_tools(self.tools)
+                self._agent_llm_model = model
+            return self.agent_llm
 
     def _compress_history(
         self, conversation_id: str, history: list[dict], old_summary: str
@@ -397,6 +381,7 @@ class ConversationChatService:
             return messages
         return [messages[0], SystemMessage(content=body), *messages[1:]]
 
+    @limit_chat
     def chat(self, conversation_id: str, query: str, mode: str = "agent", image_urls: list[str] | None = None, skill: str = "", skill_option: str = "") -> dict:
         (
             normalized_mode,
@@ -473,17 +458,13 @@ class ConversationChatService:
                 except Exception as exc:
                     logger.warning("上下文验证异常，跳过: %s", exc)
 
-            # 5. 存储历史（存原始回答，不含引用标记）。提问已在生成前落库，这里只补回答
             with span("db.save"):
-                self.conversation_store_service.append_assistant(
-                    conversation_id, answer, normalized_mode
+                sealed = run_service.finish_run(
+                    run_id, discard_pending=True, answer=answer, mode=normalized_mode
                 )
-
-            # 回答落库就收尾，不把 verification 也圈进任务里：那一跳还要再跑一次模型
-            # （实测 3~8 秒），任务一直占着会让用户在这期间发不出新消息。
-            # discard_pending：非流式没法中途应用追加指令，遇到了就如实标失败，不能留 pending
-            sealed = run_service.finish_run(run_id, discard_pending=True)
             completed = True
+            if sealed["status"] != "completed":
+                raise ValueError("这一轮已被停止，回答没有保存到历史")
             if sealed.get("discarded"):
                 tool_warnings.append("收到追加指令，但非流式接口无法中途应用，已标记失败")
 
@@ -511,6 +492,7 @@ class ConversationChatService:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("任务收尾失败 run=%s: %s", run_id, exc)
 
+    @limit_stream
     def chat_stream(self, conversation_id: str, query: str, mode: str = "agent", image_urls: list[str] | None = None, skill: str = "", skill_option: str = ""):
         """流式问答生成器，产出 SSE 事件：meta -> delta* -> sources -> files -> done -> verification。
 
@@ -652,7 +634,13 @@ class ConversationChatService:
                     seal_status = ""
                     while run_service is not None:
                         try:
-                            sealed = run_service.finish_run(run_id)
+                            candidate = self._guard_fake_artifact_claim(
+                                answer or self._fallback_answer(tool_warnings), files
+                            )
+                            with span("db.save"):
+                                sealed = run_service.finish_run(
+                                    run_id, answer=candidate, mode=normalized_mode
+                                )
                         except AgentRunNotFound:
                             # 会话在生成期间被删了，任务行跟着消失：这一轮结果已无归属
                             seal_status = "failed"
@@ -660,10 +648,12 @@ class ConversationChatService:
                             break
                         if sealed["status"] != "running":
                             seal_status = sealed["status"]
+                            answer = candidate
                             completed = True
                             break
                         seal_rounds += 1
                         if seal_rounds > self._MAX_SEAL_ROUNDS:
+                            seal_status = "failed"
                             run_service.abandon_run(run_id, "单轮追加指令过多")
                             tool_warnings.append("运行中追加的指令超出本轮处理上限，未处理的指令已标记失败")
                             completed = True
@@ -694,8 +684,24 @@ class ConversationChatService:
                     if answer:
                         yield {"event": "delta", "data": {"text": answer}}
 
-            answer = answer or self._fallback_answer(tool_warnings)
-            answer = self._guard_fake_artifact_claim(answer, files)
+            if not completed:
+                answer = self._guard_fake_artifact_claim(
+                    answer or self._fallback_answer(tool_warnings), files
+                )
+                with span("db.save"):
+                    if run_service is None:
+                        self.conversation_store_service.append_assistant(
+                            conversation_id, answer, normalized_mode
+                        )
+                    else:
+                        # 多模态没有工具轮，不能消费追加指令。
+                        sealed = run_service.finish_run(
+                            run_id, discard_pending=True, answer=answer, mode=normalized_mode
+                        )
+                        seal_status = sealed["status"]
+                        completed = True
+                        if sealed.get("discarded"):
+                            tool_warnings.append("多模态请求无法中途应用追加指令，已标记失败")
 
             # 用户点了"停止生成"（run 已被 abandon）：这一轮的结果没有接收方，
             # 落库只会在历史里留一条他从没看过的回答。工具已经写出的文件保留——
@@ -706,11 +712,6 @@ class ConversationChatService:
                 yield {"event": "error", "data": {"message": "这一轮已被停止，回答没有保存到历史"}}
                 return
 
-            # 与非流式一致：持久化原始回答（不含引用标记）。提问已在流开始前落库
-            with span("db.save"):
-                self.conversation_store_service.append_assistant(
-                    conversation_id, answer, normalized_mode
-                )
             with span("db.detail"):
                 detail = self.conversation_store_service.get_conversation_detail(
                     conversation_id, owner_key=current_owner_key()
@@ -1095,98 +1096,42 @@ class ConversationChatService:
             warnings.append("工具调用已达轮次上限，未能生成最终回答")
         result.update(answer=last_text, files=files, warnings=warnings, exhausted=True)
 
-    def _resolve_tool_timeout(self, budget: AgentBudget | None) -> float:
-        """单工具超时秒数；0 = 不设超时（保持旧的同步调用路径，不开线程）。"""
-        if budget is None:
-            if not settings.agent_budget_enabled:
-                return 0
-            return float(settings.agent_tool_timeout_seconds)
-        timeout = float(budget.tool_timeout_s)
-        remaining = budget.remaining_s()
-        if timeout > 0 and remaining is not None and remaining < timeout:
-            # 整轮 deadline 比 per-call 超时更紧时以 deadline 为准；
-            # 已过临界点时保底 0.05s，避免归零被误判成"不设超时"反而挂死
-            timeout = max(remaining, 0.05)
-        return timeout
-
     def _execute_tool_call(self, tool_call: dict, budget: AgentBudget | None = None) -> tuple[str, bool]:
-        """执行单个工具调用，返回 (内容, 是否失败)。失败内容仍回传模型保持消息序列完整。
-
-        budget 带超时配置时走线程池提交 + result(timeout)：超时返回提示文案让模型
-        换思路。Python 线程无法强杀——超时后该工具线程仍会在后台跑完（结果被丢弃），
-        这是同步工具的固有限制；堆积防护见模块级"放弃中线程"计数。
-        """
-        name = tool_call.get("name") or ""
-        tool = self.tool_dic.get(name)
-        if tool is None:
-            return f"工具不存在：{name}", True
-        args = tool_call.get("args")
-        timeout_s = self._resolve_tool_timeout(budget)
-        try:
-            with span(f"tool.{name}"):
-                if timeout_s <= 0:
-                    return tool.invoke(args), False
-                with _ABANDONED_LOCK:
-                    if _ABANDONED_TOOL_THREADS.get(name, 0) >= _ABANDONED_THREAD_LIMIT:
-                        return "工具暂时不可用（前序调用仍在后台运行）", True
-                # contextvars 必须带进线程：工具内部要读请求作用域（模型选择
-                # current_chat_model、归属 current_owner_key、perf trace 的 span），
-                # 不带 context 会静默丢失
-                run_context = contextvars.copy_context()
-                executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-                try:
-                    future = executor.submit(run_context.run, tool.invoke, args)
-                    try:
-                        return future.result(timeout=timeout_s), False
-                    except concurrent.futures.TimeoutError:
-                        with _ABANDONED_LOCK:
-                            _ABANDONED_TOOL_THREADS[name] = _ABANDONED_TOOL_THREADS.get(name, 0) + 1
-                        future.add_done_callback(
-                            lambda _future, tool_name=name: _release_abandoned_tool_thread(tool_name)
-                        )
-                        seconds_text = f"{int(timeout_s)}" if float(timeout_s).is_integer() else f"{timeout_s:.1f}"
-                        return (
-                            f"工具超时：{name} 超过 {seconds_text} 秒未返回，已放弃等待。请换一种方式或缩小任务。",
-                            True,
-                        )
-                finally:
-                    # wait=False：不阻塞在仍在跑的超时线程上（它无法被强杀）
-                    executor.shutdown(wait=False)
-        except Exception as exc:
-            logger.warning("工具 %s 执行异常: %s", name, exc)
-            return f"工具执行失败：{exc}", True
+        return execute_tool(self.tool_dic, tool_call, budget)
 
     def _ensure_initialized(self):
         """初始化与模型无关的部分：vl 客户端、工具、提示词。
 
         qa/agent 客户端不再在此固化——模型随请求走，见 _get_qa_llm/_get_agent_llm。
         """
-        if self.vl_llm is not None:
-            return
+        with self._client_lock:
+            if self.vl_llm is not None:
+                return
 
-        self.vl_llm = build_chat_llm(
-            model=settings.multimodal_model,
-            temperature=0.7,
-        )
-        self.tools = [WebSearchTool(), WordDocumentTool(), HtmlDocumentTool(), JdParserTool(), ResumeScoreTool(), ProjectRewriteTool(), MockInterviewTool(), SkillTool(), ResumeGenerateTool()]
-        self.tool_dic = {tool.name: tool for tool in self.tools}
+            vl_llm = build_chat_llm(
+                model=settings.multimodal_model,
+                temperature=0.7,
+            )
+            self.tools = [WebSearchTool(), WordDocumentTool(), HtmlDocumentTool(), JdParserTool(), ResumeScoreTool(), ProjectRewriteTool(), MockInterviewTool(), SkillTool(), ResumeGenerateTool()]
+            self.tool_dic = {tool.name: tool for tool in self.tools}
 
-        self.qa_prompt = ChatPromptTemplate.from_messages([
-            ("system", "你是一个专业的问答助手。你将收到聊天历史、会话文档上下文和用户问题。请优先基于当前会话文档回答；如果上下文为空或不足，可以明确说明并结合通用知识补充。"),
-            MessagesPlaceholder("history"),
-            ("human", "相关文档内容：{context}\n\n用户问题：{query}"),
-        ])
+            self.qa_prompt = ChatPromptTemplate.from_messages([
+                ("system", "你是一个专业的问答助手。你将收到聊天历史、会话文档上下文和用户问题。请优先基于当前会话文档回答；如果上下文为空或不足，可以明确说明并结合通用知识补充。"),
+                MessagesPlaceholder("history"),
+                ("human", "相关文档内容：{context}\n\n用户问题：{query}"),
+            ])
 
-        self.agent_prompt = ChatPromptTemplate.from_messages([
-            ("system", build_agent_system_prompt()),
-            MessagesPlaceholder("history"),
-            ("human", "相关的文档内容：{context}\n\n用户的问题：{query}"),
-        ])
-        self.multimodal_system_prompt = (
-            "你是一个专业的多模态问答助手。你将获得当前会话的聊天历史、相关文档上下文、"
-            "以及用户上传的图片和问题。请优先结合图片与当前会话文档回答；如果文档上下文不足，"
-            "请明确说明后再给出基于图片本身的判断。"
-        )
+            self.agent_prompt = ChatPromptTemplate.from_messages([
+                ("system", build_agent_system_prompt()),
+                MessagesPlaceholder("history"),
+                ("human", "相关的文档内容：{context}\n\n用户的问题：{query}"),
+            ])
+            self.multimodal_system_prompt = (
+                "你是一个专业的多模态问答助手。你将获得当前会话的聊天历史、相关文档上下文、"
+                "以及用户上传的图片和问题。请优先结合图片与当前会话文档回答；如果文档上下文不足，"
+                "请明确说明后再给出基于图片本身的判断。"
+            )
+            self.vl_llm = vl_llm
 
     @classmethod
     def _collect_artifact(cls, content: Any) -> dict | None:

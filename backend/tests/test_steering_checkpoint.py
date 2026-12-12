@@ -366,3 +366,15 @@ def test_seal_round_reuses_exhausted_shared_budget(conversation_id, monkeypatch)
     assert svc._llm.invoke.call_count == 1
     assert any(event["event"] == "steering_applied" for event in events)
     assert events[-1]["event"] == "done"
+
+
+def test_multimodal_agent_seals_before_done(conversation_id):
+    svc = _build_service(conversation_id)
+    svc._prepare_chat = lambda *a: ("agent", "图片", ["a.png"], [], "", [], "图片")
+    svc._invoke_multimodal = lambda *a: "图片描述"
+    with request_owner_scope("*"):
+        events = list(svc.chat_stream(conversation_id, "图片", "agent", ["a.png"]))
+    run_id = events[0]["data"]["run_id"]
+    assert events[-1]["event"] == "done"
+    assert svc.agent_run_service.get_run(run_id, "*")["status"] == "completed"
+    assert _roles(svc.conversation_store_service, conversation_id)[-1] == ("assistant", "图片描述")

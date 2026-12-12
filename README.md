@@ -2,6 +2,8 @@
 
 Job Copilot is a self-hosted career-assistance application. It combines streamed chat, document retrieval, structured interview practice and resume workflows in a Vue interface backed by Python. [简体中文](README.zh-CN.md)
 
+[Small-host settings and offline benchmark](deploy/V3-small-host.md)
+
 ## Architecture
 
 ```mermaid

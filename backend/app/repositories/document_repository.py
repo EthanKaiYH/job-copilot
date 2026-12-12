@@ -37,6 +37,13 @@ class DocumentRepository:
         stmt = select(ConversationDocument).where(ConversationDocument.document_id == document_id)
         return session.execute(stmt).scalar_one_or_none()
 
+    def indexed_ids(self, session: Session, conversation_id: str) -> set[str]:
+        stmt = select(ConversationDocument.document_id).where(
+            ConversationDocument.conversation_id == conversation_id,
+            ConversationDocument.status == "indexed",
+        )
+        return set(session.scalars(stmt))
+
     def list_by_conversation_id(self, session: Session, conversation_id: str) -> list[ConversationDocument]:
         stmt = (
             select(ConversationDocument)

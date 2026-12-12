@@ -1,6 +1,7 @@
 FROM python:3.12-slim
 
 WORKDIR /opt/job-copilot
+ENV OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 
 # requirements 中全部为纯轮子包（faiss-cpu/pypdf 等），无需编译工具链
 COPY backend/requirements.txt .

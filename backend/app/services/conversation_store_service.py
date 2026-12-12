@@ -247,6 +247,14 @@ class ConversationStoreService:
         finally:
             session.close()
 
+    def indexed_document_ids(self, conversation_id: str) -> set[str]:
+        """以当前已提交的有效文档为准，不复用请求内较早的事务快照。"""
+        session = self.database_manager.get_owned_session()
+        try:
+            return self.document_repository.indexed_ids(session, conversation_id)
+        finally:
+            session.close()
+
     def get_conversation_documents(self, conversation_id: str) -> list[dict]:
         session = self.database_manager.get_session()
         try:
@@ -387,25 +395,33 @@ class ConversationStoreService:
     ) -> dict:
         """写下助手回答（`begin_turn` 之后的配对方）。"""
         session = self.database_manager.get_session()
-        now = datetime.now()
         try:
             with session.begin():
-                conversation = self.conversation_repository.get_by_conversation_id(session, conversation_id)
-                if conversation is None:
-                    raise ValueError("会话不存在")
-                assistant_entity = self._create_assistant(
-                    session, conversation_id, assistant_content, now, assistant_meta
+                return self.append_assistant_in_transaction(
+                    session, conversation_id, assistant_content, mode, assistant_meta
                 )
-                self.conversation_repository.update_summary(
-                    conversation,
-                    mode=mode,
-                    message_count=conversation.message_count + 1,
-                    last_message_preview=assistant_content.strip().replace("\n", " ")[:500],
-                    updated_at=now,
-                )
-                return {"assistant_message_id": assistant_entity.message_id}
         finally:
             session.close()
+
+    def append_assistant_in_transaction(
+        self, session, conversation_id, assistant_content, mode=None, assistant_meta=None
+    ) -> dict:
+        """调用者负责事务。任务收尾与回答、会话摘要共用同一次提交。"""
+        now = datetime.now()
+        conversation = self.conversation_repository.get_by_conversation_id_for_update(session, conversation_id)
+        if conversation is None:
+            raise ValueError("会话不存在")
+        assistant_entity = self._create_assistant(
+            session, conversation_id, assistant_content, now, assistant_meta
+        )
+        self.conversation_repository.update_summary(
+            conversation,
+            mode=mode,
+            message_count=conversation.message_count + 1,
+            last_message_preview=assistant_content.strip().replace("\n", " ")[:500],
+            updated_at=now,
+        )
+        return {"assistant_message_id": assistant_entity.message_id}
 
     def remove_message(self, conversation_id: str, message_id: str) -> bool:
         """撤掉一条刚写入的消息，用于"提问写下去了但生成彻底失败"。

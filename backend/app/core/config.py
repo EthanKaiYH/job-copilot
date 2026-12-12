@@ -250,6 +250,9 @@ class Settings(BaseSettings):
     # llm_usage / perf_trace 的 P95 收紧，不要当作经过验证的合理值。
     # agent_budget_enabled：总开关，关掉则完全回到旧循环路径（回滚用）。
     agent_budget_enabled: bool = True
+    # 单 worker 进程级容量。重启生效，独立于每轮 Agent 预算。
+    chat_max_concurrency: int = Field(default=2, ge=1)
+    tool_pool_size: int = Field(default=3, ge=1)
     # 一次请求内工具循环总时限（秒）；预算耗尽后还允许一次不带工具的收尾调用，
     # 因此整轮耗时上界 ≈ deadline + 一次 LLM 调用超时。
     agent_deadline_seconds: int = 900
@@ -328,6 +331,9 @@ class Settings(BaseSettings):
     # 每轮检索 FAISS.load_local 重读磁盘）。开启前需实测内存占用与收益；
     # 命中条件是 index.faiss 的 mtime 未变，重建/追加/删除后立即失效。
     conversation_index_cache_size: int = 0
+    bm25_cache_entries: int = Field(default=4, ge=0)
+    bm25_cache_ttl_seconds: int = Field(default=600, ge=0)
+    bm25_cache_max_chars: int = Field(default=200_000, ge=0)
 
     # BM25 中文分词策略（ISSUE-09）：char（按字，历史默认）| char_bigram（中文相邻二元组）|
     # jieba（搜索引擎模式，需 jieba==0.42.1，缺失时自动回退 char）。

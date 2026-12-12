@@ -593,3 +593,28 @@ def test_owned_session_without_caller_leaves_no_scoped_registry_entry():
     finally:
         owned.close()
     assert not factory.registry.has()
+
+
+def test_concurrent_finish_saves_exactly_one_answer():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services.agent_run_service import AgentRunService
+    from app.services.conversation_store_service import ConversationStoreService
+
+    store = ConversationStoreService()
+    cid = store.create_conversation(owner_key="*")["conversation_id"]
+    service = AgentRunService()
+    run_id = service.start_run(cid, "*")["run_id"]
+    store.begin_turn(cid, "问题", "agent")
+    barrier = threading.Barrier(2)
+
+    def finish(answer):
+        barrier.wait(timeout=5)
+        return service.finish_run(run_id, answer=answer, mode="agent")["status"]
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(finish, ["甲", "乙"])) == ["completed", "completed"]
+    detail = store.get_conversation_detail(cid, owner_key="*")
+    assert detail["message_count"] == 2
+    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+    assert detail["messages"][-1]["content"] in {"甲", "乙"}

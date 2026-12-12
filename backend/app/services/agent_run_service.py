@@ -116,7 +116,8 @@ class AgentRunService:
             session.close()
 
     def finish_run(
-        self, run_id: str, status: str = RUN_COMPLETED, *, discard_pending: bool = False
+        self, run_id: str, status: str = RUN_COMPLETED, *, discard_pending: bool = False,
+        answer: str | None = None, mode: str | None = None
     ) -> dict:
         """收尾。仍有 pending 指令时不收尾——交给调用方继续处理。
 
@@ -153,6 +154,11 @@ class AgentRunService:
                         "pending": [self._message_to_dict(item) for item in pending],
                         "discarded": 0,
                     }
+                # 仅首次成功收尾写回答。仍有追加、已停止、重复提交均不写。
+                if answer is not None and status == RUN_COMPLETED:
+                    self.store_service.append_assistant_in_transaction(
+                        session, run.conversation_id, answer, mode
+                    )
                 self.run_repository.finish(session, run, status, now)
                 return {"status": status, "pending": [], "discarded": discarded}
         finally:

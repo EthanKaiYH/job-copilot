@@ -2,6 +2,8 @@
 
 Job Copilot 是可自托管的求职辅助应用，结合流式对话、文档检索、结构化面试练习和简历工作流。前端使用 Vue 和 Pinia，后端使用 Python。 [English](README.md)
 
+[小型服务器配置与离线压测](deploy/V3-small-host.md)
+
 ## 架构
 
 ```mermaid

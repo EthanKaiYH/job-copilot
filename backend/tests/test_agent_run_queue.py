@@ -377,3 +377,44 @@ class TestAgentRunQueue:
         assert run_service.start_run(conversation_id, owner_key="*")["status"] == "running"
         # 已收尾的任务不会被重复清理
         assert run_service.fail_orphaned_runs() == 1
+
+
+def test_finish_rolls_back_answer_and_summary_on_failure(store, conversation_id, run_service, monkeypatch):
+    run_id = run_service.start_run(conversation_id, "*")["run_id"]
+    store.begin_turn(conversation_id, "问题", "agent")
+
+    def fail(session, *args):
+        session.flush()
+        raise RuntimeError("injected commit failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_service.run_repository, "finish", fail)
+        with pytest.raises(RuntimeError, match="injected"):
+            run_service.finish_run(run_id, answer="不可见", mode="agent")
+    assert run_service.active_run(conversation_id)["run_id"] == run_id
+    detail = store.get_conversation_detail(conversation_id, owner_key="*")
+    assert detail["message_count"] == len(detail["messages"]) == 1
+    run_service.finish_run(run_id, answer="已保存", mode="agent")
+    run_service.finish_run(run_id, answer="重复", mode="agent")
+    assert [m["content"] for m in _messages(store, conversation_id)] == ["问题", "已保存"]
+
+
+def test_pending_and_abandoned_runs_never_commit_candidate(store, conversation_id, run_service):
+    run_id = run_service.start_run(conversation_id, "*")["run_id"]
+    run_service.append_message(run_id, "*", "s1", "追加")
+    assert run_service.finish_run(run_id, answer="过期")["status"] == "running"
+    run_service.abandon_run(run_id)
+    assert run_service.finish_run(run_id, answer="取消")["status"] == "failed"
+    assert [m["content"] for m in _messages(store, conversation_id)] == ["追加"]
+
+
+def test_index_filter_uses_only_committed_indexed_documents(store, conversation_id):
+    for state in ("parsed", "failed", "indexed"):
+        store.bind_document(conversation_id, {
+            "document_id": state, "original_name": "a.txt", "stored_name": "a.txt",
+            "stored_path": "a.txt", "parsed_text_path": "a.txt", "file_type": "txt",
+            "char_count": 4,
+        }, status=state)
+    assert store.indexed_document_ids(conversation_id) == {"indexed"}
+    store.remove_document("indexed", owner_key="*")
+    assert store.indexed_document_ids(conversation_id) == set()

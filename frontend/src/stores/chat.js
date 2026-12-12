@@ -383,7 +383,7 @@ export const useChatStore = defineStore('chat', {
         if (err.name === 'AbortError') {
           // 用户主动停止：不算错误，保留已生成的部分
           if (assistantMsg.content.trim()) {
-            assistantMsg.content += '\n\n*(已停止生成，后端仍会生成完整回答并存入历史)*'
+            assistantMsg.content += '\n\n*(已停止接收，以上为部分回答，保存结果请以会话历史为准)*'
           }
         } else if (!assistantMsg.content) {
           assistantMsg.content = `**出错了**：${err.message}`

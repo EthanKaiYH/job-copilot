@@ -16,7 +16,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.core.config import settings
-from app.services import conversation_chat_service as ccs
+from app.services import agent_runtime
 from app.services.agent_budget import AgentBudget
 from app.services.conversation_chat_service import ConversationChatService
 
@@ -398,22 +398,24 @@ def test_abandoned_thread_guard_rejects_new_calls():
     )
     svc._ensure_initialized = lambda: None
     svc.tool_dic = {"guarded_tool": tool}
-    with ccs._ABANDONED_LOCK:
-        ccs._ABANDONED_TOOL_THREADS["guarded_tool"] = 2
+    with agent_runtime._ABANDONED_LOCK:
+        agent_runtime._ABANDONED_TOOL_THREADS["guarded_tool"] = 2
     try:
         content, failed = svc._execute_tool_call(
             {"name": "guarded_tool", "args": {}}, budget=AgentBudget(tool_timeout_s=5)
         )
     finally:
-        with ccs._ABANDONED_LOCK:
-            ccs._ABANDONED_TOOL_THREADS.pop("guarded_tool", None)
+        with agent_runtime._ABANDONED_LOCK:
+            agent_runtime._ABANDONED_TOOL_THREADS.pop("guarded_tool", None)
     assert failed is True
     assert "工具暂时不可用" in content
     tool.invoke.assert_not_called()
 
 
-def test_event_controlled_abandoned_threads_recover_and_join():
+def test_event_controlled_abandoned_threads_recover_and_join(monkeypatch):
     """D4：真实超时到阈值，释放后计数归零、调用恢复且线程全部退出。"""
+    pool = agent_runtime.ToolPool(2)
+    monkeypatch.setattr(agent_runtime, "_pool", pool)
     name = "event_controlled_tool"
     release = threading.Event()
     drained = threading.Event()
@@ -442,19 +444,19 @@ def test_event_controlled_abandoned_threads_recover_and_join():
     budget = AgentBudget(tool_timeout_s=0.05)
 
     def abandoned_count():
-        with ccs._ABANDONED_LOCK:
-            return ccs._ABANDONED_TOOL_THREADS.get(name, 0)
+        with agent_runtime._ABANDONED_LOCK:
+            return agent_runtime._ABANDONED_TOOL_THREADS.get(name, 0)
 
-    original_release = ccs._release_abandoned_tool_thread
+    original_release = agent_runtime._release_abandoned_tool_thread
 
     def observed_release(tool_name):
         original_release(tool_name)
         if tool_name == name and abandoned_count() == 0:
             drained.set()
 
-    with ccs._ABANDONED_LOCK:
-        ccs._ABANDONED_TOOL_THREADS.pop(name, None)
-    ccs._release_abandoned_tool_thread = observed_release
+    with agent_runtime._ABANDONED_LOCK:
+        agent_runtime._ABANDONED_TOOL_THREADS.pop(name, None)
+    agent_runtime._release_abandoned_tool_thread = observed_release
     try:
         first = svc._execute_tool_call({"name": name, "args": {"n": 1}}, budget=budget)
         assert first[1] is True
@@ -484,9 +486,62 @@ def test_event_controlled_abandoned_threads_recover_and_join():
         release.set()
         if actual_calls:
             drained.wait(2)
+        pool.executor.shutdown(wait=True)
         for worker in worker_threads:
             worker.join(timeout=2)
-        with ccs._ABANDONED_LOCK:
-            ccs._ABANDONED_TOOL_THREADS.pop(name, None)
-        ccs._release_abandoned_tool_thread = original_release
+        with agent_runtime._ABANDONED_LOCK:
+            agent_runtime._ABANDONED_TOOL_THREADS.pop(name, None)
+        agent_runtime._release_abandoned_tool_thread = original_release
         assert all(not worker.is_alive() for worker in worker_threads)
+
+
+def test_shared_tool_capacity_held_until_real_exit(monkeypatch):
+    pool = agent_runtime.ToolPool(1)
+    monkeypatch.setattr(agent_runtime, "_pool", pool)
+    release = threading.Event()
+    started = threading.Event()
+    slow, other = MagicMock(), MagicMock()
+
+    def wait(args):
+        started.set()
+        release.wait(4)
+
+    slow.invoke.side_effect = wait
+    other.invoke.return_value = "ok"
+    tools = {"slow": slow, "other": other}
+    try:
+        assert agent_runtime.execute_tool(tools, {"name": "slow"}, AgentBudget(tool_timeout_s=0.1))[1]
+        assert started.wait(1)
+        result, failed = agent_runtime.execute_tool(tools, {"name": "other"})
+        assert failed and "并发已满" in result
+        other.invoke.assert_not_called()
+        release.set()
+        assert pool.slots.acquire(timeout=2)
+        pool.slots.release()
+        assert agent_runtime.execute_tool(tools, {"name": "other"}) == ("ok", False)
+    finally:
+        release.set()
+        pool.executor.shutdown(wait=True)
+
+
+def test_chat_and_stream_share_capacity_and_cleanup(monkeypatch):
+    from app.core.stream_lifecycle import stream_lifecycle_scope
+
+    monkeypatch.setattr(agent_runtime, "_chat_slots", threading.BoundedSemaphore(1))
+
+    @agent_runtime.limit_stream
+    def stream():
+        yield "meta"
+
+    @agent_runtime.limit_chat
+    def chat():
+        return "ok"
+
+    with stream_lifecycle_scope():
+        iterator = stream()
+        assert next(iterator) == "meta"
+        with pytest.raises(ValueError, match="已达上限"):
+            chat()
+    assert chat() == "ok"
+    iterator.close()
+    assert chat() == "ok"

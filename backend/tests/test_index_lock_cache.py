@@ -207,3 +207,92 @@ def test_cleanup_stale_tmp_indexes(tmp_path, monkeypatch):
 def test_cleanup_noop_when_uploads_dir_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(ResourceUtils, "_RESOURCE_PATH", str(tmp_path))
     assert cleanup_stale_tmp_indexes() == 0
+
+
+def test_failed_rebuild_filters_stale_faiss_and_bm25_before_rerank(service, tmp_path, monkeypatch):
+    from langchain_core.documents import Document
+
+    removed = _make_document(str(tmp_path), "removed", "旧简历")
+    kept = _make_document(str(tmp_path), "kept", "新简历")
+    service.rebuild_conversation_index("c", [removed, kept])
+    os.unlink(removed["parsed_text_path"])
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("embedding offline")
+
+    monkeypatch.setattr(dis.FAISS, "from_texts", fail)
+    with pytest.raises(RuntimeError, match="embedding offline"):
+        service.rebuild_conversation_index("c", [kept])
+    db = service._load_conversation_db("c")
+    stale = db.similarity_search("简历", k=2)
+    assert {doc.metadata["document_id"] for doc in stale} == {"kept", "removed"}
+    service.indexed_document_ids = lambda cid: {"kept"}
+    service._search_conversation_docs = lambda *a, **kw: stale
+    service._bm25_retrieve = lambda *a, **kw: stale + [Document(page_content="无归属")]
+
+    def check(query, docs, top_k, lists):
+        for group in [docs, *lists]:
+            assert [doc.metadata["document_id"] for doc in group] == ["kept"]
+        return docs
+
+    service._rerank_docs = check
+    assert len(service._hybrid_retrieve(db, "c", "简历", 4)) == 1
+    service.indexed_document_ids = lambda cid: set()
+    assert service._hybrid_retrieve(db, "c", "简历", 4) == []
+
+
+def test_delete_rebuild_failure_removes_old_index(service, tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    from app.api import documents
+
+    removed = _make_document(str(tmp_path), "removed", "旧简历")
+    kept = _make_document(str(tmp_path), "kept", "新简历")
+    service.rebuild_conversation_index("c", [removed, kept])
+    store = MagicMock()
+    store.remove_document.return_value = dict(removed, conversation_id="c")
+    store.get_conversation_documents.return_value = [kept]
+    monkeypatch.setattr(documents, "get_conversation_store_service", lambda: store)
+    monkeypatch.setattr(documents, "get_document_index_service", lambda: service)
+    service.rebuild_conversation_index = MagicMock(side_effect=RuntimeError("offline"))
+    result = documents.delete_document(documents.DeleteDocumentRequest(document_id="removed"), "*")
+    assert result["degraded"] and result["code"] == "success"
+    assert service._load_conversation_db("c") is None
+
+
+def test_bm25_budget_ttl_and_lru(monkeypatch):
+    from app.services import bm25_index
+
+    monkeypatch.setattr(settings, "bm25_cache_entries", 2)
+    monkeypatch.setattr(settings, "bm25_cache_max_chars", 6)
+    monkeypatch.setattr(settings, "bm25_cache_ttl_seconds", 5)
+    now = [1]
+    monkeypatch.setattr(bm25_index.time, "monotonic", lambda: now[0])
+    cache = bm25_index.BM25Cache()
+    data = {"texts": ["ab"]}
+    cache.put("a", data)
+    cache.put("b", data)
+    assert cache.get("a") is data
+    cache.put("c", data)
+    assert cache.get("b") is None
+    cache.put("d", {"texts": ["12345"]})
+    assert cache.get("a") is cache.get("c") is None
+    cache.put("large", {"texts": ["1234567"]})
+    assert cache.get("large") is None and cache.get("d")
+    now[0] += 5
+    assert cache.get("d") is None
+    monkeypatch.setattr(settings, "bm25_cache_entries", 0)
+    cache.put("disabled", data)
+    assert cache.get("disabled") is None
+
+
+def test_bm25_rejects_unsigned_snapshot_before_deserialization(tmp_path, monkeypatch):
+    import pickle
+
+    from app.services.bm25_index import build_bm25
+
+    (tmp_path / "index.pkl").write_bytes(b"unsigned")
+    (tmp_path / "index.faiss").write_bytes(b"unsigned")
+    calls = []
+    monkeypatch.setattr(pickle, "load", lambda *args: calls.append(True))
+    assert build_bm25(str(tmp_path), list) is None
+    assert calls == []
