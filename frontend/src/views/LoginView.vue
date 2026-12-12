@@ -101,7 +101,7 @@ async function submitAdmin() {
   <div class="login-page">
     <div class="login-card">
       <div class="brand">
-        <img class="brand-logo" src="/logo.png" alt="" />
+        <span class="brand-logo" aria-hidden="true">JC</span>
         <div class="brand-text">
           <span class="brand-name">Job Copilot</span>
           <span class="brand-sub">求职助手 Agent 平台</span>
@@ -242,7 +242,11 @@ async function submitAdmin() {
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  object-fit: contain;
+  display: grid;
+  place-items: center;
+  color: white;
+  background: #2856b6;
+  font-weight: 700;
 }
 
 .brand-text {
