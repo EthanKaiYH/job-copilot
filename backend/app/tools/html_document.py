@@ -20,7 +20,9 @@ ConversationChatService 会解析 artifact 并把它挂到 SSE done 事件的 fi
 
 from __future__ import annotations
 
+import hashlib
 import json
+import uuid
 import os
 import re
 import threading
@@ -30,6 +32,7 @@ from typing import Any, Type
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from app.core.model_scope import current_conversation_id
 from app.utils import ResourceUtils
 
 _OUTPUT_DIR_NAME = "generated_docs"
@@ -168,6 +171,9 @@ class HtmlDocumentTool(BaseTool):
     @staticmethod
     def _staging_path(file_name: str) -> str:
         staging_dir = ResourceUtils.ensure_resource_dir(_STAGING_DIR_NAME)
+        cid = current_conversation_id()
+        if cid:
+            staging_dir = os.path.join(staging_dir, hashlib.sha256(cid.encode()).hexdigest())
         return os.path.join(staging_dir, f"{file_name}.part")
 
     @staticmethod
@@ -204,6 +210,11 @@ class HtmlDocumentTool(BaseTool):
     @staticmethod
     def _finish(file_name: str, document: str, overwrite: bool) -> str:
         output_dir = ResourceUtils.ensure_resource_dir(_OUTPUT_DIR_NAME)
+        # 会话工具不允许模型指定覆盖别人的文件，分段名与下载名分离。
+        if current_conversation_id():
+            stem, ext = os.path.splitext(file_name)
+            file_name = f"{stem}_{uuid.uuid4().hex}{ext}"
+            overwrite = False
         target = os.path.join(output_dir, file_name)
         if not overwrite and os.path.exists(target):
             target = HtmlDocumentTool._resolve_conflict(target, output_dir, file_name)
@@ -212,7 +223,6 @@ class HtmlDocumentTool(BaseTool):
         name = os.path.basename(target)
         # 登记归属：下载路由只拿得到文件名，不登记的话这份文件只有管理员能取。
         # conversation_id 来自请求作用域（见 core/model_scope.request_conversation_scope）
-        from app.core.model_scope import current_conversation_id
         from app.services.generated_file_service import register_generated_file
 
         register_generated_file(name, current_conversation_id())

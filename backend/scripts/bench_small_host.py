@@ -22,7 +22,7 @@ def snapshot():
             "peak_mib": round(values["VmHWM"] / 1024, 1), "threads": values["Threads"]}
 
 
-def main(root, batches):
+def main(root, batches, accounts=False):
     os.environ.update(MYSQL_HOST="127.0.0.1", MYSQL_PORT="1", RESOURCES_ROOT=str(root),
                       DASHSCOPE_API_KEY="sk-disabled", DEEPSEEK_API_KEY="")
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -76,14 +76,33 @@ def main(root, batches):
         print(json.dumps({"routes": len(app.routes), "initial": snapshot()}), flush=True)
         barrier = Barrier(2)
 
-        def turn(cid):
+        identities = [("*", None)] * 2
+        if accounts:
+            from app.services.user_account_service import get_user_account_service
+            from app.core.security import decode_user
+            import secrets
+
+            users = get_user_account_service()
+            identities = []
+            for number in range(2):
+                data, token = users.authenticate(
+                    f"bench_{number}", secrets.token_urlsafe(24), "", register=True,
+                )
+                identities.append((data["owner_key"], token))
+
+        def turn(item):
+            cid, owner, token = item
             try:
-                with request_owner_scope("*"):
+                if token:
+                    assert users.resolve(token, decode_user(token))["owner_key"] == owner
+                with request_owner_scope(owner):
                     barrier.wait(timeout=15)
                     events = list(chat.chat_stream(cid, "项目经历", "agent", []))
                     names = [event["event"] for event in events]
                     for required in ("tool_status", "sources", "done", "verification"):
                         assert required in names, names
+                    sources = next(e["data"]["sources"] for e in events if e["event"] == "sources")
+                    assert {doc["source_name"] for doc in sources} == {f"{cid}.txt"}
                     done = next(e["data"] for e in events if e["event"] == "done")
                     assert not done.get("degraded") and done["answer"] == "离线回答" * 100
             finally:
@@ -93,9 +112,9 @@ def main(root, batches):
         with ThreadPoolExecutor(2) as pool:
             for batch in range(batches):
                 ids = []
-                for _ in range(2):
-                    cid = store.create_conversation(owner_key="*")["conversation_id"]
-                    ids.append(cid)
+                for owner, token in identities:
+                    cid = store.create_conversation(owner_key=owner)["conversation_id"]
+                    ids.append((cid, owner, token))
                     path = root / (cid + ".txt")
                     text = "".join(f"项目经历 {i} Python 数据库检索和接口实现。" for i in range(800))
                     path.write_text(text, encoding="utf-8")
@@ -107,8 +126,8 @@ def main(root, batches):
                     index.rebuild_conversation_index(cid, [doc])
                 for _ in range(5):
                     list(pool.map(turn, ids))
-                for cid in ids:
-                    assert store.get_conversation_detail(cid, owner_key="*")["message_count"] == 10
+                for cid, owner, _ in ids:
+                    assert store.get_conversation_detail(cid, owner_key=owner)["message_count"] == 10
                 print(json.dumps({"turns": (batch + 1) * 10, **snapshot()}), flush=True)
         print(json.dumps({"elapsed_s": round(time.monotonic() - started, 2)}))
         DatabaseManager.remove_session()
@@ -118,8 +137,9 @@ def main(root, batches):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batches", type=int, default=10, help="每批 2 个会话，共 10 轮")
+    parser.add_argument("--accounts", action="store_true", help="使用两个独立普通账号，逐轮验证登录态")
     args = parser.parse_args()
     if args.batches < 1:
         parser.error("--batches 必须为正数")
     with tempfile.TemporaryDirectory() as folder:
-        main(Path(folder), args.batches)
+        main(Path(folder), args.batches, args.accounts)

@@ -83,6 +83,8 @@ class AgentRunService:
                 )
                 if conversation is None or not can_access(conversation.owner_key, owner_key):
                     raise AgentRunNotFound("会话不存在")
+                if is_readonly(conversation.owner_key, owner_key):
+                    raise PermissionError("演示会话只读，请新建对话后使用")
                 active = self.run_repository.get_active_by_conversation(session, conversation_id)
                 if active is not None:
                     raise AgentRunActive("当前会话已有正在运行的任务")
@@ -97,12 +99,19 @@ class AgentRunService:
         finally:
             session.close()
 
+    def _check_run_owner(self, session, run, owner_key):
+        # 任务和父会话必须同时可见，迁移中或历史记录不一致时拒绝访问。
+        if run is None or not can_access(run.owner_key, owner_key):
+            raise AgentRunNotFound("任务不存在")
+        parent = self.conversation_repository.get_by_conversation_id(session, run.conversation_id)
+        if parent is None or not can_access(parent.owner_key, owner_key) or is_readonly(parent.owner_key, owner_key):
+            raise AgentRunNotFound("任务不存在")
+
     def get_run(self, run_id: str, owner_key: str) -> dict:
         session = self.database_manager.get_session()
         try:
             run = self.run_repository.get_by_run_id(session, run_id)
-            if run is None or not can_access(run.owner_key, owner_key):
-                raise AgentRunNotFound("任务不存在")
+            self._check_run_owner(session, run, owner_key)
             return self._run_to_dict(run)
         finally:
             session.close()
@@ -164,7 +173,7 @@ class AgentRunService:
         finally:
             session.close()
 
-    def abandon_run(self, run_id: str, reason: str = "") -> dict:
+    def abandon_run(self, run_id: str, reason: str = "", *, owner_key: str | None = None) -> dict:
         """显式放弃一个残留任务：把任务标 failed，未消费的指令一并标 failed。
 
         用于进程重启后清理，或运维手工收尾。**不能**用在正常路径上——
@@ -179,6 +188,9 @@ class AgentRunService:
                 run = self.run_repository.get_by_run_id(session, run_id, lock=True)
                 if run is None:
                     raise AgentRunNotFound("任务不存在")
+                # HTTP 调用在持有任务行锁时复核归属。无身份仅用于内部断流/失败清理。
+                if owner_key is not None:
+                    self._check_run_owner(session, run, owner_key)
                 if run.status != RUN_RUNNING:
                     # 已经收尾的任务不能被"放弃"改写：用户点停止和后端恰好跑完可以
                     # 同时发生，把 completed 改成 failed 会让排查时看到假的失败。
@@ -250,8 +262,7 @@ class AgentRunService:
             with session.begin():
                 # 行锁是这里唯一的并发屏障：收尾事务拿不到锁之前不能提交 completed
                 run = self.run_repository.get_by_run_id(session, run_id, lock=True)
-                if run is None or not can_access(run.owner_key, owner_key):
-                    raise AgentRunNotFound("任务不存在")
+                self._check_run_owner(session, run, owner_key)
 
                 existing = self.run_repository.get_message_by_client_id(session, run_id, client_id)
                 if existing is not None:
@@ -261,14 +272,6 @@ class AgentRunService:
                     }
                 if run.status != RUN_RUNNING:
                     return {"status": "run_not_active", "run_status": run.status}
-
-                # 演示样本对访客只读：追加会往 conversation_messages 写行，
-                # 不拦的话第一个访客就能把样本聊脏
-                conversation = self.conversation_repository.get_by_conversation_id(
-                    session, run.conversation_id
-                )
-                if conversation is None or is_readonly(conversation.owner_key, owner_key):
-                    raise PermissionError("演示会话只读，请新建对话后使用")
 
                 # 条数上限在行锁内统计：并发追加时读-改-写被锁串行化，不会超额
                 used = self.run_repository.count_by_run(session, run_id)

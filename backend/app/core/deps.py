@@ -48,7 +48,13 @@ def get_document_index_service() -> DocumentIndexService:
     # 检索层级如实描述：会话文档（混合检索）；会话无命中时可选的公共索引兜底
     # （历史电商演示数据，public_index_enabled 默认关闭）；内置知识库按相关性
     # 门槛追加（不是兜底——任何会话都可能被追加 Top-K 条目）。
+    from app.core.ownership import assert_conversation_owner, current_owner_key
+
+    def authorize_read(conversation_id):
+        assert_conversation_owner(conversation_id, current_owner_key())
+
     return DocumentIndexService(
+        authorize_read=authorize_read,
         builtin_knowledge_service=get_builtin_knowledge_service(),
         indexed_document_ids=get_conversation_store_service().indexed_document_ids,
     )

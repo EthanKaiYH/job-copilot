@@ -10,6 +10,15 @@ export const authApi = {
   me: () => client.get('/auth/me'),
 }
 
+// 注册用户（与 authApi 的管理员是两套身份，见 stores/user.js）
+// 登录态在 HttpOnly Cookie 里，前端读不到 token，所以没有"带 token 的请求"这一步
+export const userApi = {
+  register: (data) => client.post('/user/register', data),
+  login: (data) => client.post('/user/login', data),
+  logout: () => client.post('/user/logout'),
+  me: () => client.get('/user/me'),
+}
+
 // 管理员监控页（/admin）：LLM 计量聚合与最近调用明细
 export const adminApi = {
   statsSummary: (hours = 24) => client.get('/admin/stats/summary', { params: { hours } }),

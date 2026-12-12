@@ -5,6 +5,7 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
 
 import App from './App.vue'
+import { IDENTITY_EVENT } from './stores/user'
 import router from './router'
 // 顺序有意义：先 EP 默认样式，再覆写 token，最后页面样式
 import './styles/tokens.css'
@@ -28,5 +29,12 @@ function reportError(kind, err) {
 }
 app.config.errorHandler = (err, _instance, info) => reportError(`渲染异常 ${info}`, err)
 window.addEventListener('unhandledrejection', (e) => reportError('异步异常', e.reason))
+
+window.addEventListener('storage', (event) => {
+  if (event.key === IDENTITY_EVENT || event.key === 'jc_admin_token') window.location.reload()
+})
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) window.location.reload()
+})
 
 app.mount('#app')

@@ -11,6 +11,7 @@ from .agent_run_repository import (
     RUN_RUNNING,
 )
 from .admin_user_repository import AdminUser, AdminUserRepository
+from .user_repository import User, UserRepository
 from .conversation_repository import Conversation, ConversationRepository
 from .message_repository import ConversationMessage, MessageRepository
 from .message_meta_repository import ConversationMessageMeta, MessageMetaRepository
@@ -39,6 +40,8 @@ __all__ = [
     "MSG_FAILED",
     "AdminUser",
     "AdminUserRepository",
+    "User",
+    "UserRepository",
     "Conversation",
     "ConversationRepository",
     "ConversationMessage",

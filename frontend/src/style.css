@@ -542,6 +542,30 @@ button {
 .footer-menu-item:hover {
   background: var(--surface-sunken);
 }
+/* 菜单里的账号信息行：只展示不可点，所以不复用 .footer-menu-item 的 hover */
+.footer-menu-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+.info-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.info-sub {
+  font-size: 12px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .sidebar-backdrop {
   position: fixed;

@@ -5,11 +5,13 @@ import concurrent.futures
 import contextvars
 import logging
 import threading
+from collections import Counter
 from contextlib import contextmanager
 from functools import wraps
 
 from app.core.config import settings
 from app.core.perf_trace import span
+from app.core.ownership import current_owner_key
 from app.core.stream_lifecycle import current_stream_lifecycle
 from app.repositories import DatabaseManager
 from app.services.agent_budget import AgentBudget
@@ -18,26 +20,68 @@ logger = logging.getLogger(__name__)
 _chat_slots = threading.BoundedSemaphore(settings.chat_max_concurrency)
 
 
+class OwnerCapacity:
+    """只记录正在运行的身份，不为历史访客永久保留信号量。"""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.lock = threading.Lock()
+        self.active = Counter()
+
+    def claim(self, owner):
+        if not owner or owner == "*":
+            return True
+        with self.lock:
+            if self.active[owner] >= self.limit:
+                return False
+            self.active[owner] += 1
+            return True
+
+    def release(self, owner):
+        if not owner or owner == "*":
+            return
+        with self.lock:
+            self.active[owner] -= 1
+            if not self.active[owner]:
+                del self.active[owner]
+
+
+_chat_owners = OwnerCapacity(1)
+
+
+class CapacityExceeded(ValueError):
+    pass
+
+
 @contextmanager
-def _chat_slot(streaming):
-    if not _chat_slots.acquire(blocking=False):
-        raise ValueError("当前对话数量已达上限，请稍后重试")
-    # SSE 可能跨线程迭代，断线清理由请求显式执行，不能依赖生成器 GC。
+def ai_slot(streaming):
+    # SSE 可跨线程清理，必须捕获进入时的 owner，不能在回调中重新读取。
+    owner = current_owner_key()
     slots = _chat_slots
+    if not _chat_owners.claim(owner):
+        raise CapacityExceeded("当前账号已有任务正在生成，请稍后重试")
+    if not slots.acquire(blocking=False):
+        _chat_owners.release(owner)
+        raise CapacityExceeded("当前对话数量已达上限，请稍后重试")
+
+    def release():
+        slots.release()
+        _chat_owners.release(owner)
+
     lifecycle = current_stream_lifecycle() if streaming else None
     if lifecycle is not None:
-        lifecycle.register(lambda reason: slots.release())
+        lifecycle.register(lambda reason: release())
     try:
         yield
     finally:
         if lifecycle is None:
-            slots.release()
+            release()
 
 
 def limit_chat(fn):
     @wraps(fn)
     def call(*args, **kwargs):
-        with _chat_slot(False):
+        with ai_slot(False):
             return fn(*args, **kwargs)
     return call
 
@@ -45,7 +89,7 @@ def limit_chat(fn):
 def limit_stream(fn):
     @wraps(fn)
     def stream(*args, **kwargs):
-        with _chat_slot(True):
+        with ai_slot(True):
             yield from fn(*args, **kwargs)
     return stream
 
@@ -55,18 +99,28 @@ class ToolPool:
 
     def __init__(self, size):
         self.slots = threading.BoundedSemaphore(size)
+        self.owners = OwnerCapacity(max(1, size - 1))
         self.executor = concurrent.futures.ThreadPoolExecutor(size, thread_name_prefix="agent-tool")
 
     def submit(self, tool, args):
-        if not self.slots.acquire(blocking=False):
+        owner = current_owner_key()
+        if not self.owners.claim(owner):
             return None
+        if not self.slots.acquire(blocking=False):
+            self.owners.release(owner)
+            return None
+
+        def release():
+            self.owners.release(owner)
+            self.slots.release()
+
         try:
             ctx = contextvars.copy_context()
             future = self.executor.submit(ctx.run, self._invoke, tool, args)
         except BaseException:
-            self.slots.release()
+            release()
             raise
-        future.add_done_callback(lambda _: self.slots.release())
+        future.add_done_callback(lambda _: release())
         return future
 
     @staticmethod

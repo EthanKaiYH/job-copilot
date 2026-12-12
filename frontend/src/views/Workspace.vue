@@ -7,6 +7,7 @@ import { useInterviewStore } from '../stores/interview'
 import { useResumeStore } from '../stores/resume'
 import { useResumeGenStore } from '../stores/resumeGen'
 import { useAuthStore } from '../stores/auth'
+import { useUserStore } from '../stores/user'
 import { useModelStore } from '../stores/model'
 
 import SidebarNav from '../components/shell/SidebarNav.vue'
@@ -32,6 +33,7 @@ const interview = useInterviewStore()
 const resume = useResumeStore()
 const resumeGen = useResumeGenStore()
 const auth = useAuthStore()
+const user = useUserStore()
 const modelStore = useModelStore()
 
 const ACTIVE_TITLES = {
@@ -92,6 +94,10 @@ onMounted(async () => {
 
   // 先验 token（失效则降级普通用户），再按角色拉模型清单；失败不阻塞主功能
   await auth.restore().catch(() => {})
+  // 用户登录态是 HttpOnly Cookie，前端读不到，只能问一次服务端。
+  // 要在 loadList 之前跑完：列表虽然由服务端按 cookie 算归属，但侧栏底部
+  // 得先知道该显示昵称还是"未登录"，否则会先闪一下未登录状态
+  await user.restore()
   await modelStore.load().catch(() => {})
   try {
     await conv.loadList()

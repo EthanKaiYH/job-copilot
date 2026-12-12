@@ -9,10 +9,10 @@ visitor_middleware 同款的自研实现反而更贴本项目"进程内单 worke
   知识自扩）——配额熔断（llm_usage）管"今天总共烧多少"，这里管"烧多快"，
   两者是互补的：熔断挡脚本囤积，限流挡突发打满。
 - upload：文件/图片上传（解析 + embedding 都有成本）。
-- login：按 IP 计数的登录失败面——没有它，登录接口可以无限暴力试密码。
+- login：按 IP 计数的登录与注册入口——没有它，登录接口可以无限暴力试密码。
 
 身份取值不依赖 VisitorMiddleware 的执行顺序（中间件注册顺序在内外层之间
-是脆弱的），直接自己解 cookie / X-Admin-Token：管理员豁免，其次访客 id，
+是脆弱的），直接自己解 cookie / X-Admin-Token：AI 与上传按管理员、账号、访客依次判定，
 都没有就退回客户端 IP。拒绝时回真实 HTTP 429 + 统一信封 JSON，
 axios 拦截器与 SSE 前端都能按 message 展示。
 
@@ -32,9 +32,9 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import settings
+from app.core.ownership import USER_COOKIE_NAME, VISITOR_COOKIE_NAME
 from app.core.response import fail
-from app.core.security import decode_token, decode_visitor
-from app.core.visitor_middleware import _read_cookie
+from app.core.security import decode_token, decode_user, decode_visitor, read_cookie
 
 # (桶名, 方法, 路径前缀)。方法参与匹配：AI 桶只数 POST，
 # 这样 GET 列表/详情（如 /resume/generations/{id}）不会误伤。
@@ -42,10 +42,16 @@ from app.core.visitor_middleware import _read_cookie
 # /job/analyze 同时盖住 /analyze/stream 与 /analyze-from-screenshot。
 _RULES: tuple[tuple[str, str, str], ...] = (
     ("login", "POST", "/api/v1/auth/login"),
+    # 用户注册/登录与管理员登录同一个桶：两者都是"猜密码/刷小号"的入口，
+    # 分桶只会让攻击者挑更宽松的那条走
+    ("login", "POST", "/api/v1/user/login"),
+    ("login", "POST", "/api/v1/user/register"),
     ("upload", "POST", "/api/v1/document/upload"),
     ("upload", "POST", "/api/v1/conversation/image/upload"),
     ("ai", "POST", "/api/v1/conversation/chat"),
     ("ai", "POST", "/api/v1/job/analyze"),
+    ("ai", "POST", "/api/v1/profile/extract"),
+    ("ai", "POST", "/api/v1/profile/variant"),
     ("ai", "POST", "/api/v1/interview/start"),
     ("ai", "POST", "/api/v1/interview/answer"),
     ("ai", "POST", "/api/v1/resume/generate"),
@@ -54,6 +60,16 @@ _RULES: tuple[tuple[str, str, str], ...] = (
     ("ai", "POST", "/api/v1/knowledge/self-expand"),
     ("ai", "POST", "/api/v1/knowledge/rebuild"),
 )
+
+
+def match_rule(scope: Scope) -> tuple[str, str, str] | None:
+    path = scope.get("path", "")
+    method = scope.get("method", "")
+    for rule in _RULES:
+        name, rule_method, prefix = rule
+        if method == rule_method and path.startswith(prefix):
+            return rule
+    return None
 
 
 @dataclass
@@ -103,7 +119,7 @@ class RateLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        rule = self._match(scope)
+        rule = match_rule(scope)
         if rule is None:
             await self.app(scope, receive, send)
             return
@@ -113,7 +129,11 @@ class RateLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        identity = self._identity(scope)
+        # 注册和登录按可信代理解析的客户端地址计数，换 Cookie 不会重置。
+        if bucket_name == "login":
+            identity = "ip:" + (scope.get("client") or ("unknown",))[0]
+        else:
+            identity = self._identity(scope)
         if identity == "admin":
             # 管理员豁免：自己压测/演示自己的产品不该被自己挡住
             await self.app(scope, receive, send)
@@ -138,15 +158,6 @@ class RateLimitMiddleware:
         await self._reject(send, bucket_name, retry_after)
 
     # ------------------------------------------------------------------
-    def _match(self, scope: Scope) -> tuple[str, str, str] | None:
-        path = scope.get("path", "")
-        method = scope.get("method", "")
-        for rule in _RULES:
-            name, rule_method, prefix = rule
-            if method == rule_method and path.startswith(prefix):
-                return rule
-        return None
-
     @staticmethod
     def _limit(bucket_name: str, index: int) -> int:
         if bucket_name == "ai":
@@ -159,11 +170,18 @@ class RateLimitMiddleware:
 
     @staticmethod
     def _identity(scope: Scope) -> str:
-        """管理员豁免 > 访客 id > 客户端 IP。自己解 cookie，不依赖中间件顺序。"""
+        """管理员豁免 > 注册用户 > 访客 id > 客户端 IP。自己解 cookie，不依赖中间件顺序。"""
         headers = Headers(scope=scope)
-        if decode_token(headers.get("x-admin-token", "")):
+        if (decode_token(headers.get("x-admin-token", "")) or {}).get("role") == "admin":
             return "admin"
-        visitor = decode_visitor(_read_cookie(headers.get("cookie", "")))
+        cookie_header = headers.get("cookie", "")
+        # 登录用户优先：他的匿名额度不该在登录瞬间"重新开始"，
+        # 否则反复登录就是一次免费重置（配额那边靠迁移 llm_usage 兜住，
+        # 这里的滑动窗口是进程内计数，只能靠身份稳定来保持一致）
+        user_key = decode_user(read_cookie(cookie_header, USER_COOKIE_NAME))
+        if user_key:
+            return user_key
+        visitor = decode_visitor(read_cookie(cookie_header, VISITOR_COOKIE_NAME))
         if visitor:
             return visitor
         client = scope.get("client")

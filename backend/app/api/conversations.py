@@ -31,6 +31,7 @@ from app.core.deps import (
 from app.core.llm_usage import check_chat_quota
 from app.core.stream_lifecycle import stream_lifecycle_scope
 from app.core.model_policy import resolve_model
+from app.services.agent_runtime import CapacityExceeded
 from app.core.model_scope import request_conversation_scope, request_model_scope
 from app.core.ownership import (
     ADMIN_OWNER,
@@ -192,6 +193,8 @@ def conversation_chat(
             result = get_conversation_chat_service().chat(
                 conversation_id, query, normalized_mode, image_urls, skill, skill_option
             )
+    except CapacityExceeded as exc:
+        return fail(str(exc), code=429)
     except ValueError as exc:
         return fail(str(exc), code=400)
     # Server-Timing 会暴露内部阶段耗时：服务端开关和请求头都要打开才返回
@@ -288,6 +291,8 @@ def conversation_chat_stream(
                 # 演示样本只读。单独分支：落到下面的 Exception 会变成"服务器内部错误"，
                 # 前端就分不清"我点了只读样本"和"后端挂了"
                 yield sse("error", {"message": str(exc), "code": 403})
+            except CapacityExceeded as exc:
+                yield sse("error", {"message": str(exc), "code": 429})
             except ValueError as exc:
                 yield sse("error", {"message": str(exc)})
             except Exception as exc:
@@ -378,8 +383,7 @@ def abandon_run(run_id: str, owner_key: str = Depends(get_owner_key)) -> dict:
     service = get_agent_run_service()
     try:
         # 越权与不存在共用同一句，不泄漏存在性
-        service.get_run(run_id, owner_key)
-        result = service.abandon_run(run_id, "用户主动停止")
+        result = service.abandon_run(run_id, "用户主动停止", owner_key=owner_key)
     except AgentRunNotFound as exc:
         return fail(str(exc), code=404)
     return ok(result, message="已停止")

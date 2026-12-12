@@ -618,3 +618,29 @@ def test_concurrent_finish_saves_exactly_one_answer():
     assert detail["message_count"] == 2
     assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
     assert detail["messages"][-1]["content"] in {"甲", "乙"}
+
+
+def test_mysql_login_migration_and_device_logout():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.core.ownership import USER_COOKIE_NAME
+    from app.services.agent_run_service import AgentRunService
+
+    with_user = TestClient(app)
+    another = TestClient(app)
+    try:
+        cid = with_user.post("/api/v1/conversation/create", json={}).json()["data"]["conversation_id"]
+        credentials = {"username": "mysql_user", "password": "demo-mysql-only"}
+        account = with_user.post("/api/v1/user/register", json=credentials).json()["data"]
+        assert another.post("/api/v1/user/login", json=credentials).json()["data"] == account
+        assert with_user.cookies[USER_COOKIE_NAME] != another.cookies[USER_COOKIE_NAME]
+        assert another.get("/api/v1/conversation/detail", params={"conversation_id": cid}).json()["code"] == "success"
+        service = AgentRunService()
+        run_id = service.start_run(cid, account["owner_key"])["run_id"]
+        assert with_user.post("/api/v1/user/logout").json()["code"] == "success"
+        stop = f"/api/v1/conversation/runs/{run_id}/abandon"
+        assert with_user.post(stop).json()["code"] == 404
+        assert another.post(stop).json()["data"]["status"] == "failed"
+    finally:
+        with_user.close()
+        another.close()

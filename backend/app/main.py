@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, auth, conversations, documents, exports, interviews, jobs, knowledge, models, profiles, resume_generation, resumes, skills, system
+from app.api import admin, auth, conversations, documents, exports, interviews, jobs, knowledge, models, profiles, resume_generation, resumes, skills, system, user
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.perf_trace import configure_perf_logging
@@ -118,11 +118,12 @@ else:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 # 访客身份：懒签发签名 Cookie，写 request.state.owner_key。
-# 放在 CORS 之后注册 = 在 CORS 内层，保证预检请求先被 CORS 处理掉
+# OPTIONS 预检由外层限流与身份中间件直接透传给 CORS。
 app.add_middleware(VisitorMiddleware)
 # 限流放在最外层：配额/身份校验都还没跑就该把突发流量挡掉。
 # 自己解 cookie 取身份，不依赖 VisitorMiddleware 的执行顺序。
@@ -131,6 +132,7 @@ app.add_middleware(RateLimitMiddleware)
 register_exception_handlers(app)
 app.include_router(system.router)
 app.include_router(auth.router)
+app.include_router(user.router)
 app.include_router(admin.router)
 app.include_router(models.router)
 app.include_router(skills.router)

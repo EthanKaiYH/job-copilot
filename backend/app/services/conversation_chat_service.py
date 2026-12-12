@@ -87,7 +87,7 @@ def build_agent_system_prompt() -> str:
     )
 
 from app.core.llm_factory import build_chat_llm
-from app.core.model_scope import current_chat_model
+from app.core.model_scope import current_chat_model, current_conversation_id
 from app.core.ownership import current_owner_key
 from app.core.perf_trace import record_span, set_attr, span
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -218,6 +218,9 @@ class ConversationChatService:
         normalized_mode = mode if mode in {"agent", "rag", "memory"} else "agent"
         effective_query = (query or "").strip() or "请描述图片内容。"
         normalized_image_urls = [item for item in (image_urls or []) if item]
+        for url in normalized_image_urls:
+            if self._parse_image_url(url)[0] != conversation_id:
+                raise ValueError("图片不存在")
         set_attr("mode", normalized_mode)
         set_attr("model", current_chat_model())
         # 归属从请求作用域取：这条调用链太深（chat_stream → 这里），逐层透传必漏。
@@ -1274,6 +1277,9 @@ class ConversationChatService:
 
     def _resolve_image_path(self, image_url: str) -> str:
         conversation_id, filename = self._parse_image_url(image_url)
+        # 历史消息里的 Markdown 也必须受当前会话约束。
+        if current_conversation_id() and current_conversation_id() != conversation_id:
+            raise ValueError("图片不存在")
         image_dir = ResourceUtils.get_resource_path(os.path.join("uploads", "images", conversation_id))
         image_path = os.path.join(image_dir, filename)
         if not os.path.isfile(image_path):
@@ -1286,9 +1292,9 @@ class ConversationChatService:
         if len(parts) != 4 or parts[0] != "conversation" or parts[1] != "image":
             raise ValueError("非法图片地址")
         conversation_id, filename = parts[2], parts[3]
-        if re.fullmatch(r"[A-Za-z0-9_.-]+", conversation_id) is None:
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", conversation_id) is None:
             raise ValueError("非法图片地址")
-        if re.fullmatch(r"[A-Za-z0-9_.-]+", filename) is None:
+        if filename in {".", ".."} or re.fullmatch(r"[A-Za-z0-9_.-]+", filename) is None:
             raise ValueError("非法图片地址")
         return conversation_id, filename
 

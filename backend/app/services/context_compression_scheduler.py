@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from app.core.config import settings
+from app.core.ownership import current_owner_key, request_owner_scope
 
 logger = logging.getLogger(__name__)
 PERF_LOGGER = logging.getLogger("app.perf")
@@ -53,16 +54,22 @@ def schedule(conversation_id: str) -> bool:
     if not conversation_id:
         return False
     with _lock:
-        if conversation_id in _pending:
+        if conversation_id in _pending or len(_pending) >= 8:
             return False
         _pending.add(conversation_id)
     try:
-        _get_executor().submit(_run, conversation_id)
+        _get_executor().submit(_run_for_owner, conversation_id, current_owner_key())
     except RuntimeError:  # 解释器关闭中
         with _lock:
             _pending.discard(conversation_id)
         return False
     return True
+
+
+def _run_for_owner(conversation_id: str, owner_key: str) -> None:
+    # 只传归属，避免把请求的 SSE 清理器和性能跟踪对象带进后台线程。
+    with request_owner_scope(owner_key):
+        _run(conversation_id)
 
 
 def _run(conversation_id: str) -> None:

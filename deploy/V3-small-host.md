@@ -4,8 +4,8 @@ Run one Uvicorn worker. Set `OMP_NUM_THREADS=1` and `OPENBLAS_NUM_THREADS=1` in 
 
 | Setting | Default | Scope |
 | --- | ---: | --- |
-| CHAT_MAX_CONCURRENCY | 2 | Shared by synchronous and streamed chat requests |
-| TOOL_POOL_SIZE | 3 | Concurrent tool calls, including timed-out calls until they exit |
+| CHAT_MAX_CONCURRENCY | 2 | Shared by chat, job analysis, interviews, profiles and resume generation. One slot per ordinary identity |
+| TOOL_POOL_SIZE | 3 | Up to two calls per ordinary identity with the default pool size, including timed-out calls until they exit |
 | BM25_CACHE_ENTRIES | 4 | Maximum cached conversation indexes |
 | BM25_CACHE_TTL_SECONDS | 600 | Idle entries expire on cache access |
 | BM25_CACHE_MAX_CHARS | 200000 | Total text characters across cached indexes |
@@ -23,3 +23,5 @@ docker run --rm --network none --cpus 2 --memory 350m --memory-swap 350m -e OMP_
 ```
 
 Compare Linux process RSS at the same turn counts. Measure HTTP traffic, MySQL, real model calls, file exports and other services separately before setting production capacity.
+
+Add `--accounts` to the offline benchmark to check session ownership and source documents across two synthetic accounts. Use a single worker for in-process limits and guest transfer coordination.

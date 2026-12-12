@@ -138,6 +138,7 @@ def cleanup_stale_tmp_indexes(max_age_seconds: int = 3600) -> int:
 @dataclass
 class DocumentIndexService:
     builtin_knowledge_service: Any | None = None
+    authorize_read: Callable[[str], None] | None = None
     indexed_document_ids: Callable[[str], set[str]] | None = None
     _bm25_indexes: BM25Cache = field(default_factory=BM25Cache, init=False)
 
@@ -318,6 +319,8 @@ class DocumentIndexService:
         AI 可结合知识库与自身知识作答。
         """
         docs = []
+        if self.authorize_read is not None:
+            self.authorize_read(conversation_id)
         conversation_db = self._load_conversation_db(conversation_id)
         if conversation_db is not None:
             docs = self._hybrid_retrieve(conversation_db, conversation_id, query, limit)
@@ -334,6 +337,8 @@ class DocumentIndexService:
         """获取检索上下文及详细引用信息。"""
         docs = []
         source = ""
+        if self.authorize_read is not None:
+            self.authorize_read(conversation_id)
         conversation_db = self._load_conversation_db(conversation_id)
         if conversation_db is not None:
             with span("retrieve.conversation"):
@@ -548,8 +553,12 @@ class DocumentIndexService:
         # 应用工厂注入数据库查询，离线评测可直接使用独立索引。
         if self.indexed_document_ids is not None:
             valid = self.indexed_document_ids(conversation_id)
-            vector_docs = [doc for doc in vector_docs if doc.metadata.get("document_id") in valid]
-            bm25_docs = [doc for doc in bm25_docs if doc.metadata.get("document_id") in valid]
+            def visible(doc):
+                return (doc.metadata.get("conversation_id") == conversation_id
+                        and doc.metadata.get("document_id") in valid)
+
+            vector_docs = [doc for doc in vector_docs if visible(doc)]
+            bm25_docs = [doc for doc in bm25_docs if visible(doc)]
 
         # 合并去重。开关开启时按规范化内容哈希去重（ISSUE-08）：文件名前缀/空白/
         # 大小写不同的同文分片也会被合并；关闭时保持原有 page_content 精确去重。
@@ -1081,6 +1090,6 @@ class DocumentIndexService:
 
     @staticmethod
     def _get_conversation_index_dir(conversation_id: str) -> str:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", conversation_id):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", conversation_id):
             raise ValueError("Invalid conversation ID")
         return ResourceUtils.get_resource_path(os.path.join("faiss_index_uploads", conversation_id))
