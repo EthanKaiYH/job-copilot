@@ -1,0 +1,50 @@
+# Job Copilot 后端依赖（锁定版本，Python 3.12）
+# 安装：pip install -r requirements.txt
+
+# Web 框架
+fastapi==0.139.0
+uvicorn[standard]==0.50.2
+pydantic==2.13.4
+pydantic-settings==2.14.2
+# 以下两个是被直接使用的依赖，必须显式锁定：
+#   python-multipart 仅在运行时由 FastAPI 校验，静态 import 扫不出来——缺了会让
+#   所有带 Form/File 的接口（简历上传、截图分析）在应用导入期直接抛 RuntimeError
+python-multipart==0.0.31
+python-dotenv==1.2.2
+# 简历生成的 A4 模板渲染（resume_generation_service）。FastAPI 不强制依赖 jinja2，
+# 不显式锁定的话部署镜像 import 时才会报 ModuleNotFoundError
+jinja2==3.1.6
+
+# 管理员认证（core/security.py 直接 import，静态依赖扫描很容易漏）
+# 两者都缺过：只在开发机 conda 环境里存在，服务器 venv 从未装过，
+# 一旦发布就是启动即 ModuleNotFoundError，表现为 systemd 起不来 + 健康检查失败。
+bcrypt==3.2.0
+PyJWT==2.15.0
+
+# 数据库
+SQLAlchemy==2.0.41
+PyMySQL==1.1.1
+
+# LLM / RAG
+langchain==0.3.30
+langchain-community==0.3.27
+langchain-core==0.3.86
+langchain-text-splitters==0.3.11
+# Pin the supported LangSmith security floor for the LangChain 0.3 stack.
+langsmith==0.8.18
+# 百炼 OpenAI 兼容模式客户端：qwen3.x/3.8、deepseek-*、kimi-* 这些模型不在
+# langchain ChatTongyi 的原生 text-generation 端点白名单里，必须走兼容模式端点
+langchain-openai==0.3.35
+dashscope==1.25.12
+faiss-cpu==1.9.0.post1
+rank-bm25==0.2.2
+# 仅当 BM25_TOKENIZER=jieba 时使用；缺失时 _tokenize 回退按字切分，不影响启动
+jieba==0.42.1
+
+# 文档解析
+docx2txt==0.8
+python-docx==1.1.2
+pypdf==6.21.4
+
+# 工具
+requests==2.33.0

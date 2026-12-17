@@ -1,0 +1,5 @@
+[
+  {"title":"Queue replay","category":"Synthetic engineering notes","content":"Queue replay uses a checkpoint and an idempotency key. Consumers record the last acknowledged event before restarting."},
+  {"title":"Cache invalidation","category":"Synthetic engineering notes","content":"Cache invalidation expires cached views after writes. A short time to live limits stale reads."},
+  {"title":"Connection pooling","category":"Synthetic engineering notes","content":"Connection pooling reuses database connections and sets a checkout timeout to limit waiting."}
+]
