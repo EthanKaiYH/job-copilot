@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, auth, conversations, documents, exports, interviews, jobs, knowledge, models, profiles, resume_generation, resumes, skills, system, user
+from app.api import admin, auth, conversations, documents, exports, interviews, jobs, knowledge, models, profiles, resume_generation, resumes, skills, system, tca, user
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.perf_trace import configure_perf_logging
@@ -146,6 +146,7 @@ app.include_router(resume_generation.router)
 app.include_router(exports.router)
 app.include_router(knowledge.router)
 app.include_router(profiles.router)
+app.include_router(tca.router)
 
 
 @app.get("/", tags=["system"])
