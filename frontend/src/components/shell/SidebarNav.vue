@@ -1,4 +1,5 @@
 <script setup>
+import { useRouter } from 'vue-router'
 import { useConversationStore } from '../../stores/conversation'
 import { notifyError } from '../../api'
 import { openStartDialog } from '../../utils/startDialog'
@@ -6,6 +7,7 @@ import AppIcon from './AppIcon.vue'
 
 const emit = defineEmits(['open-panel'])
 const conv = useConversationStore()
+const router = useRouter()
 
 // 只列真实存在的动作。截图里的"图像 / 定时任务 / 插件 / Codex"后端都没有，
 // 照抄会得到一排点不动的空壳。
@@ -17,6 +19,7 @@ const NAV = [
   { key: 'profile', icon: 'user', label: '候选人档案', run: () => emit('open-panel', 'profile') },
   { key: 'docs', icon: 'folder', label: '资料库', run: () => emit('open-panel', 'docs') },
   { key: 'kb', icon: 'library', label: '知识库', run: () => emit('open-panel', 'kb') },
+  { key: 'tca', icon: 'library', label: '知识地图', route: '/tca/projects' },
 ]
 
 async function onNewChat() {
@@ -36,10 +39,17 @@ async function onNewChat() {
     </button>
 
     <div class="nav-group">
-      <button v-for="item in NAV" :key="item.key" class="nav-row" @click="item.run()">
+      <component
+        :is="item.route ? 'router-link' : 'button'"
+        v-for="item in NAV"
+        :key="item.key"
+        :to="item.route || undefined"
+        class="nav-row"
+        @click="item.run?.()"
+      >
         <AppIcon :name="item.icon" :size="18" />
         <span>{{ item.label }}</span>
-      </button>
+      </component>
     </div>
   </nav>
 </template>

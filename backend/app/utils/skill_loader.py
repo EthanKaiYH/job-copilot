@@ -65,6 +65,15 @@ SKILL_META: dict[str, dict] = {
     },
     "job-apply": {"title": "求职申请填写", "group": "过程管理", "exposed": False},
     "contributor": {"title": "开源贡献", "group": "过程管理", "exposed": False},
+    # TCA（Technical Competency Auditor）：产品已有专用评估模块（/api/v1/tca）
+    # 承接全部状态机与账本，用户再从聊天技能里选一遍等于绕开模块——与 interview、
+    # make-resume 同类原因，exposed=False。原文只读加载，见 PROVENANCE.md。
+    "technical-competency-auditor": {
+        "title": "技术掌握度评估",
+        "group": "能力评估",
+        "summary": "扫描项目源码建立知识地图，检测个人真实掌握程度",
+        "exposed": False,
+    },
 }
 
 

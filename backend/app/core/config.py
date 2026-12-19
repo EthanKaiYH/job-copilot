@@ -452,6 +452,29 @@ class Settings(BaseSettings):
     rate_limit_upload_per_hour: int = 10
     rate_limit_login_per_10min: int = 5
 
+    # —— TCA 技术能力检测（见 docs/2026-12-17-TCA集成总计划_v1.1.0.md）——
+    # 项目 ZIP 上传与解压安全阈值（§7.2）：全部可在 .env 覆盖，0 = 该项不限。
+    tca_zip_max_bytes: int = 50 * 1024 * 1024        # 压缩包体积上限
+    tca_zip_max_entries: int = 10_000                # entry 数上限
+    tca_zip_max_single_file_bytes: int = 10 * 1024 * 1024  # 单文件解压上限
+    tca_zip_max_total_uncompressed_bytes: int = 200 * 1024 * 1024  # 总解压上限
+    tca_zip_max_ratio: int = 100                     # 解压/压缩比上限（zip 炸弹判据）
+    # 清点阶段单文件内容上限：更大的文件只登记不解析（防超大文件拖死 AST 解析）
+    tca_scan_max_file_bytes: int = 512 * 1024
+    tca_scan_max_files: int = 5_000                  # 单次清点纳入的文件数上限
+    # LLM 知识点候选提取（§7.4）：关掉后扫描只做确定性清点，知识点留空待人工/后续阶段补
+    tca_llm_kp_enabled: bool = True
+    # ASSESS 检测闭环（§8）：关掉后不生成题目/评估，会话仍可创建但出题失败记录错误
+    tca_assess_enabled: bool = True
+    # 单个 KP 一次检测的最多主问题数（§8.3 动态覆盖，防止无限追问）
+    tca_assess_max_questions: int = 8
+    # AI-COLLAB（§15 Phase 7）：关掉后任务只存输入不调用 LLM，标记 pending 待人工重试
+    tca_collab_enabled: bool = True
+    # Obsidian 同步（可选）：只有本机部署且用户显式配置 vault 路径并开启时才写文件；
+    # 未配置即视为无授权，绝不写文件、绝不虚报同步（§15 Phase 7 纪律）
+    tca_obsidian_enabled: bool = False
+    tca_obsidian_vault: str = ""
+
     resources_root: str = str(_BACKEND_ROOT / "resources")
 
     def model_post_init(self, __context) -> None:
