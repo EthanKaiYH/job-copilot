@@ -36,7 +36,7 @@ flowchart LR
 | Agent 工具（9 个） | `WebSearchTool`、`WordDocumentTool`、`HtmlDocumentTool`、`JdParserTool`、`ResumeScoreTool`、`ProjectRewriteTool`、`MockInterviewTool`、`SkillTool`、`ResumeGenerateTool` | `backend/app/tools/__init__.py` `__all__`（注册见 `conversation_chat_service.py`） |
 | 聊天接口（非流式） | POST `/api/v1/conversation/chat` | `backend/app/main.py` 路由表 |
 | 聊天接口（SSE 流式） | POST `/api/v1/conversation/chat/stream` | `backend/app/main.py` 路由表 |
-| 路由总数 | 133 | `backend/app/main.py` 有效路由（展开 include_router） |
+| 路由总数 | 134 | `backend/app/main.py` 有效路由（展开 include_router） |
 | 会话文档索引目录 | `faiss_index_uploads/<conversation_id>` | `backend/app/services/document_index_service.py` |
 | 内置知识库索引目录 | `faiss_index_knowledge` | `backend/app/services/builtin_knowledge_service.py` |
 | 公共索引目录（已默认关闭） | `faiss_index` | `backend/app/services/document_index_service.py`（`public_index_enabled=False`） |
