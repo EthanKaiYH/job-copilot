@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.ownership import ADMIN_OWNER, storage_owner_key
@@ -77,3 +78,44 @@ def get_tca_project_entity(session: Session, project_id: str, owner_key: str):
     if owner_key != ADMIN_OWNER and entity.owner_key != owner_key:
         return None  # 越权一律视为不存在
     return entity
+
+
+# 项目删除时一并清理的 TCA 表（按依赖顺序；评估链路的表以字符串
+# project_id 关联，不设外键，删项目后必须清理避免孤儿数据）。
+_DELETE_TABLES = (
+    "tca_collab_tasks",
+    "tca_collab_sessions",
+    "tca_answer_archives",
+    "tca_interview_reports",
+    "tca_training_plans",
+    "tca_teaching_events",
+    "tca_level_history",
+    "tca_competency_records",
+    "tca_dimension_evidence",
+    "tca_help_events",
+    "tca_question_attempts",
+    "tca_questions",
+    "tca_assessment_sessions",
+    "tca_knowledge_points",
+    "tca_evidence",
+    "tca_scan_snapshots",
+)
+
+
+def delete_tca_project(session: Session, project_id: str, owner_key: str) -> bool:
+    """删除项目及其全部 TCA 关联数据（验收报告 P1-9）。
+
+    越权一律视为不存在（返回 False），不泄露存在性。
+    """
+    entity = get_tca_project_entity(session, project_id, owner_key)
+    if entity is None:
+        return False
+    for table in _DELETE_TABLES:
+        session.execute(
+            text(f"DELETE FROM {table} WHERE project_id = :pid"), {"pid": project_id}
+        )
+    session.execute(
+        text("DELETE FROM tca_projects WHERE project_id = :pid"), {"pid": project_id}
+    )
+    session.commit()
+    return True

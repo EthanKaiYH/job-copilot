@@ -125,7 +125,12 @@ def start_interview(
         scan_baseline="",
         started_at=_now(),
     )
-    _prepare_next_question(session, sess, kps[0], next_order=1)
+    question = _prepare_next_question(session, sess, kps[0], next_order=1)
+    if question is None:
+        # 出题失败必须显式报错，不得静默返回 200 无题会话（验收报告 P0-4）
+        raise ValueError(
+            "压力面出题失败：LLM 不可用或输出不合规，请检查 TCA_ASSESS_ENABLED 与模型配置"
+        )
     return sess
 
 
@@ -180,14 +185,21 @@ def _generate_question(
             max_tokens=tca_interview.INTERVIEW_QUESTION_MAX_TOKENS,
             timeout=settings.llm_request_timeout,
         )
-        concepts = json.loads(kp.concepts or "[]") if isinstance(kp.concepts, str) else (kp.concepts or [])
+        raw_concepts = kp.concepts_to_assess or "[]"
+        concepts = (
+            json.loads(raw_concepts)
+            if isinstance(raw_concepts, str)
+            else (raw_concepts or [])
+        )
         user_msg = tca_interview.build_question_prompt(
             project_name=sess.project_id,
             knowledge_title=kp.title,
             knowledge_id=kp.knowledge_id,
             concepts=list(concepts)[:10],
         )
-        parsed = tca_interview.parse_question_output(_chat(llm, user_msg))
+        parsed = tca_interview.parse_question_output(
+            _chat(llm, tca_interview.QUESTION_SYSTEM_PROMPT, user_msg)
+        )
         if parsed is None:
             return None
         return {
@@ -306,7 +318,13 @@ def finish_interview(
         timeout=settings.llm_request_timeout,
     )
     parsed = tca_interview.parse_report_output(
-        _chat(llm, tca_interview.build_report_prompt(project_name=sess.project_id, attempt_digest="\n".join(digest_parts)))
+        _chat(
+            llm,
+            tca_interview.REPORT_SYSTEM_PROMPT,
+            tca_interview.build_report_prompt(
+                project_name=sess.project_id, attempt_digest="\n".join(digest_parts)
+            ),
+        )
     )
     if parsed is None:
         raise RuntimeError("四维报告生成失败（LLM 输出不合规）")
@@ -417,9 +435,15 @@ def _report_out(report: TcaInterviewReport, parsed: dict) -> dict:
     }
 
 
-def _chat(llm, user_msg: str) -> str:
+def _chat(llm, system_prompt: str, user_msg: str) -> str:
+    """LLM 对话：系统提示词与用户消息都要发送（验收报告 P0-3）。"""
     try:
-        result = llm.invoke([("user", user_msg)])
+        result = llm.invoke(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_msg},
+            ]
+        )
         return result.content if hasattr(result, "content") else str(result)
     except Exception:
         raise

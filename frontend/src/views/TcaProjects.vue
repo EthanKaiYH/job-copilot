@@ -1,7 +1,7 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { tcaProjectApi, notifyError } from '../api'
 
 // 知识地图项目管理（计划 §7.1）：创建 / 列表 / 删除。
@@ -57,6 +57,15 @@ async function create() {
 }
 
 async function remove(projectId, name) {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除项目「${name}」？其扫描数据、知识点与评估记录将一并删除，不可恢复。`,
+      '删除确认',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return // 用户取消
+  }
   try {
     await tcaProjectApi.remove(projectId)
     ElMessage.success(`已删除项目「${name}」`)
@@ -125,6 +134,7 @@ onMounted(load)
               <router-link class="tca-btn tca-btn-ghost" :to="`/tca/projects/${encodeURIComponent(p.project_id)}/train`">训练</router-link>
               <router-link class="tca-btn tca-btn-ghost" :to="`/tca/projects/${encodeURIComponent(p.project_id)}/interview`">压力面</router-link>
               <router-link class="tca-btn tca-btn-ghost" :to="`/tca/projects/${encodeURIComponent(p.project_id)}/ledger`">账本</router-link>
+              <router-link class="tca-btn tca-btn-ghost" :to="`/tca/projects/${encodeURIComponent(p.project_id)}/collab`">协作</router-link>
               <button class="tca-btn tca-btn-danger" @click="remove(p.project_id, p.name)">删除</button>
             </td>
           </tr>

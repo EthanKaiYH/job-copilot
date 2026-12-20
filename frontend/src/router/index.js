@@ -85,5 +85,11 @@ export default createRouter({
       name: 'tca-archive-global',
       component: () => import('../views/TcaArchive.vue'),
     },
+    {
+      // TCA：AI-COLLAB 协作（Phase 7）：登记任务 → 生成 → 人工确认 → 贡献声明
+      path: '/tca/projects/:projectId/collab',
+      name: 'tca-collab',
+      component: () => import('../views/TcaCollab.vue'),
+    },
   ],
 })

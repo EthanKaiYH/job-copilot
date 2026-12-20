@@ -175,7 +175,9 @@ def teach(
         gaps=gaps,
         evidence=evidence_rows,
     )
-    parsed = tca_training.parse_teach_output(_chat(llm, user_msg))
+    parsed = tca_training.parse_teach_output(
+        _chat(llm, tca_training.TEACH_SYSTEM_PROMPT, user_msg)
+    )
     if parsed is None:
         raise RuntimeError("讲解生成失败（LLM 输出不合规）")
 
@@ -401,7 +403,9 @@ def generate_plan(
         max_tokens=tca_training.TRAIN_PLAN_MAX_TOKENS,
         timeout=settings.llm_request_timeout,
     )
-    parsed = tca_training.parse_plan_output(_chat(llm, tca_training.build_plan_prompt(knowledge_gaps=gaps_digest)))
+    parsed = tca_training.parse_plan_output(
+        _chat(llm, tca_training.PLAN_SYSTEM_PROMPT, tca_training.build_plan_prompt(knowledge_gaps=gaps_digest))
+    )
     if parsed is None:
         raise RuntimeError("学习计划生成失败（LLM 输出不合规）")
 
@@ -556,9 +560,18 @@ def _plan_out(plan: TcaTrainingPlan, parsed_steps: list[dict]) -> dict:
     }
 
 
-def _chat(llm, user_msg: str) -> str:
+def _chat(llm, system_prompt: str, user_msg: str) -> str:
+    """LLM 对话：系统提示词与用户消息都要发送（验收报告 P0-3）。
+
+    只发 user 消息会让模型丢失全部角色约束（讲解官/计划设计官），输出不合规。
+    """
     try:
-        result = llm.invoke([("user", user_msg)])
+        result = llm.invoke(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_msg},
+            ]
+        )
         return result.content if hasattr(result, "content") else str(result)
     except Exception as exc:
         logger.warning("TRAIN LLM 调用失败：%s", exc)

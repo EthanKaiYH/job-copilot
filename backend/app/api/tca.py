@@ -85,6 +85,19 @@ async def get_project(
     return ok(project)
 
 
+@router.post("/projects/{project_id}/delete")
+async def delete_project(
+    project_id: str,
+    session: Session = Depends(get_db),
+    owner_key: str = Depends(get_owner_key),
+):
+    """删除项目及其全部 TCA 关联数据（验收报告 P1-9：前端 remove 调用的路由）。"""
+    deleted = tca_project_service.delete_tca_project(session, project_id, owner_key)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="TCA project not found")
+    return ok({"deleted": True, "project_id": project_id})
+
+
 def _load_project(session: Session, project_id: str, owner_key: str):
     project = tca_project_service.get_tca_project_entity(session, project_id, owner_key)
     if project is None:
@@ -234,7 +247,7 @@ async def create_session(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.commit()
-    return tca_assess_service.get_session_detail(session, sess.session_id, owner_key)
+    return ok(tca_assess_service.get_session_detail(session, sess.session_id, owner_key))
 
 
 @router.get("/sessions")
@@ -246,10 +259,12 @@ async def list_sessions(
     from app.repositories import TcaAssessmentSessionRepository
 
     rows = TcaAssessmentSessionRepository.list_by_owner(session, owner_key, limit=limit)
-    return [
-        tca_assess_service.get_session_detail(session, row.session_id, owner_key)
-        for row in rows
-    ]
+    return ok(
+        [
+            tca_assess_service.get_session_detail(session, row.session_id, owner_key)
+            for row in rows
+        ]
+    )
 
 
 @router.get("/sessions/{session_id}")
@@ -262,7 +277,7 @@ async def get_session(
     detail = tca_assess_service.get_session_detail(session, session_id, owner_key)
     if detail is None:
         raise HTTPException(status_code=404, detail="TCA session not found")
-    return detail
+    return ok(detail)
 
 
 @router.post("/sessions/{session_id}/answers")

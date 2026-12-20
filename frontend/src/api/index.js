@@ -2,6 +2,7 @@ import client, { longClient, BULK_TIMEOUT } from './client'
 import {
   tcaArchiveApi,
   tcaAssessApi,
+  tcaCollabApi,
   tcaInterviewApi,
   tcaLedgerApi,
   tcaObsidianApi,
@@ -15,6 +16,7 @@ export { notifyError, ADMIN_TOKEN_KEY } from './client'
 export {
   tcaArchiveApi,
   tcaAssessApi,
+  tcaCollabApi,
   tcaInterviewApi,
   tcaLedgerApi,
   tcaObsidianApi,

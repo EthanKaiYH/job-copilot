@@ -251,14 +251,20 @@ class TcaEvidenceRepository:
     def find_duplicate(
         session: Session,
         project_id: str,
+        scan_id: str,
         file_path: str,
         symbol: str,
         line_start: int,
         line_end: int | None,
     ) -> TcaEvidence | None:
-        """同一项目内同路径+同符号+同行号的证据只登记一次（幂等）。"""
+        """同一扫描内同路径+同符号+同行号的证据只登记一次（幂等）。
+
+        去重键含 scan_id：每次扫描保留完整证据快照（验收报告 P1-6），
+        复扫同一 ZIP 时 evidence_count 不为 0。
+        """
         stmt = select(TcaEvidence).where(
             TcaEvidence.project_id == project_id,
+            TcaEvidence.scan_id == scan_id,
             TcaEvidence.file_path == file_path,
             TcaEvidence.symbol == symbol,
             TcaEvidence.line_start == line_start,
@@ -617,6 +623,26 @@ class TcaAssessmentSessionRepository:
         stmt = (
             select(TcaAssessmentSession)
             .where(TcaAssessmentSession.owner_key == owner_key)
+            .order_by(desc(TcaAssessmentSession.updated_at), desc(TcaAssessmentSession.id))
+            .limit(limit)
+        )
+        return list(session.execute(stmt).scalars())
+
+    @staticmethod
+    def list_by_project(
+        session: Session,
+        project_id: str,
+        owner_key: str,
+        *,
+        limit: int = 50,
+    ) -> list[TcaAssessmentSession]:
+        """项目下会话（验收报告 P1-5：归档待答题池按项目过滤需要它）。"""
+        stmt = (
+            select(TcaAssessmentSession)
+            .where(
+                TcaAssessmentSession.project_id == project_id,
+                TcaAssessmentSession.owner_key == owner_key,
+            )
             .order_by(desc(TcaAssessmentSession.updated_at), desc(TcaAssessmentSession.id))
             .limit(limit)
         )

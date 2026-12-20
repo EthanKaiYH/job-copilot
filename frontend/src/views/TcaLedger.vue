@@ -9,7 +9,9 @@ import { tcaLedgerApi, tcaProjectApi } from '../api'
 // - 等级历史只追加；导出 Markdown 是临时视图，权威账本在数据库。
 const route = useRoute()
 
-const tab = ref('personal')
+// 初始页签按路由决定：项目账本页（/tca/projects/:id/ledger）默认打开项目页签，
+// 个人账本页（/tca/ledger）默认个人页签（验收报告 P2-10）。
+const tab = ref(route.params.projectId ? 'project' : 'personal')
 const loading = ref(false)
 const error = ref('')
 const personal = ref({ knowledge_points: [], summary: {} })

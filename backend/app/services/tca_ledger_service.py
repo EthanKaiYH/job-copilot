@@ -37,10 +37,10 @@ def project_ledger(session: Session, project: TcaProject, owner_key: str) -> dic
 
     snapshots = TcaScanSnapshotRepository.list_by_project(session, project.project_id, owner_key)
     kps = TcaKnowledgePointRepository.list_by_project(session, project.project_id, owner_key)
-    evidence_by_project = {
-        e.project_id: e
-        for e in TcaEvidenceRepository.list_by_project(session, project.project_id, owner_key)
-    }
+    # 证据直接用列表遍历：不能用 project_id 做 dict key，否则多文件证据被压成一条（P1-7）
+    evidence = TcaEvidenceRepository.list_by_project(
+        session, project.project_id, owner_key, limit=10000
+    )
     return {
         "project_id": project.project_id,
         "name": project.name,
@@ -73,7 +73,7 @@ def project_ledger(session: Session, project: TcaProject, owner_key: str) -> dic
                 "evidence_type": e.evidence_type,
                 "fact_status": e.fact_status,
             }
-            for e in evidence_by_project.values()
+            for e in evidence
         ],
         "pending_verification": [
             {

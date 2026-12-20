@@ -88,8 +88,17 @@ def run_project_scan(
             max_files=settings.tca_scan_max_files,
         )
         evidence_count = _register_evidence(session, project, scan, inventory)
-        kp_candidates, llm_error = _extract_knowledge_points(project, inventory)
+        kp_candidates, llm_error, kp_warning = _extract_knowledge_points(
+            project, inventory
+        )
         kp_count = _register_knowledge_points(session, project, scan, kp_candidates)
+        # kp_count 记项目知识点总数（而非本次新增数）：复扫同一 ZIP 时新增为 0，
+        # 但扫描详情应如实反映项目当前知识点规模（验收报告 P1-6）。
+        kp_count = len(
+            TcaKnowledgePointRepository.list_by_project(
+                session, project.project_id, project.owner_key, limit=10000
+            )
+        )
 
         diff = _diff_with_previous(session, project, owner_key, inventory, scan)
         summary = {
@@ -105,6 +114,9 @@ def run_project_scan(
         if llm_error:
             status = SCAN_INVENTORY_ONLY
             errors.append(llm_error)
+        if kp_warning:
+            # 候选全部被 ID 校验过滤：扫描本身成功，但知识点提取实际失败，必须可见（P0-1）
+            errors.append(kp_warning)
 
         TcaScanSnapshotRepository.update_fields(
             scan,
@@ -165,6 +177,7 @@ def _register_evidence(
             dup = TcaEvidenceRepository.find_duplicate(
                 session,
                 project.project_id,
+                scan.scan_id,
                 inv_file.path,
                 symbol.name,
                 symbol.line_start,
@@ -193,12 +206,16 @@ def _register_evidence(
 
 def _extract_knowledge_points(
     project: TcaProject, inventory: tca_inventory.Inventory
-) -> tuple[list[dict[str, Any]], str]:
-    """LLM 知识点候选（§7.4）；失败返回 ([], 错误说明)，不抛。"""
+) -> tuple[list[dict[str, Any]], str, str]:
+    """LLM 知识点候选（§7.4）；失败返回 ([], 错误说明, "")，不抛。
+
+    返回三元组：(候选, llm 错误, 告警)。告警用于「LLM 有输出但候选全部被
+    knowledge_id 格式校验过滤」——不静默成功（验收报告 P0-1）。
+    """
     if not settings.tca_llm_kp_enabled:
-        return [], "LLM 知识点提取已关闭（TCA_LLM_KP_ENABLED=false）"
+        return [], "LLM 知识点提取已关闭（TCA_LLM_KP_ENABLED=false）", ""
     if not inventory.files:
-        return [], "清点结果为空，无知识点可提取"
+        return [], "清点结果为空，无知识点可提取", ""
 
     try:
         from app.core.llm_factory import build_chat_llm
@@ -221,10 +238,17 @@ def _extract_knowledge_points(
                 str(getattr(m, "content", m) if not isinstance(m, str) else m)
                 for m in text
             )
-        return tca_scan_prompt.parse_kp_candidates(str(text)), ""
+        candidates, filtered = tca_scan_prompt.parse_kp_candidates_with_stats(str(text))
+        if not candidates and filtered > 0:
+            return [], "", (
+                f"LLM 输出了 {filtered} 条知识点候选，但 knowledge_id 全部未通过格式校验"
+                "（应形如 <项目slug>.<领域>.<主题>，段内允许字母数字、连字符与下划线），"
+                "已丢弃；请检查项目 slug 与出题提示词"
+            )
+        return candidates, "", ""
     except Exception as exc:  # noqa: BLE001 LLM 失败不得拖垮扫描
         logger.warning("TCA 知识点提取失败（%s）：%s", type(exc).__name__, exc)
-        return [], f"LLM 知识点提取失败：{type(exc).__name__}: {exc}"
+        return [], f"LLM 知识点提取失败：{type(exc).__name__}: {exc}", ""
 
 
 def _register_knowledge_points(

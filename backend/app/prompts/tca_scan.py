@@ -16,7 +16,9 @@ import re
 SCAN_TEMPERATURE = 0.2
 SCAN_MAX_TOKENS = 4000
 
-KP_ID_RE = re.compile(r"^[a-z0-9]+(?:\.[a-z0-9]+){1,4}$")
+# knowledge_id 段允许字母数字 + 连字符 + 下划线（项目 slug 允许连字符，
+# 模型自然产出 tca-pr1-demo.data-structures.ttl-cache 这类带连字符的 id）。
+KP_ID_RE = re.compile(r"^[a-z0-9_-]+(?:\.[a-z0-9_-]+){1,4}$")
 
 SYSTEM_PROMPT = """你是 TCA（技术能力审计）的知识点提取器。
 
@@ -26,7 +28,8 @@ SYSTEM_PROMPT = """你是 TCA（技术能力审计）的知识点提取器。
 规则：
 1. 只使用输入里真实出现的文件路径、符号名、行号；输入里没有的一律不要产出。
 2. README 只是上下文（可能夸大或过时），不得把 README 的宣称当成已实现证据。
-3. 每个知识点给出：knowledge_id（<项目slug>.<领域>.<主题slug>，全小写点分）、
+   3. 每个知识点给出：knowledge_id（<项目slug>.<领域>.<主题slug>，全小写点分，
+      每段允许字母数字、连字符与下划线）、
    domain、topic_slug、title、importance(1-5)、interview_relevance(low/medium/high)、
    project_usage（该项目里用到了什么，一句话）、concepts_to_assess（要考察的概念数组）、
    source_evidence_ids（引用的文件路径数组，必须来自输入）。
@@ -56,8 +59,16 @@ def build_scan_prompt(project_slug: str, inventory: dict, readme_contexts: dict)
 
 def parse_kp_candidates(raw: str) -> list[dict]:
     """解析 LLM 输出为知识点候选列表；坏行丢弃，绝不抛异常拖垮扫描。"""
+    return parse_kp_candidates_with_stats(raw)[0]
+
+
+def parse_kp_candidates_with_stats(raw: str) -> tuple[list[dict], int]:
+    """解析 LLM 输出；返回 (候选列表, 被 ID 校验过滤的条数)。
+
+    过滤数 > 0 且候选为 0 时，扫描层应给出可见告警，不静默成功。
+    """
     if not raw:
-        return []
+        return [], 0
     text = raw.strip()
     # 容忍模型偶发的 ```json 包裹
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
@@ -75,19 +86,21 @@ def parse_kp_candidates(raw: str) -> list[dict]:
         try:
             data = json.loads(re.sub(r",\s*([}\]])", r"\1", text))
         except json.JSONDecodeError:
-            return []
+            return [], 0
 
     items = data.get("knowledge_points") if isinstance(data, dict) else data
     if not isinstance(items, list):
-        return []
+        return [], 0
 
     candidates: list[dict] = []
     seen: set[str] = set()
+    filtered = 0  # 被 ID 校验（正则/重复）过滤掉的条数
     for item in items:
         if not isinstance(item, dict):
             continue
         kid = str(item.get("knowledge_id") or "").strip().lower()
         if not KP_ID_RE.match(kid) or kid in seen:
+            filtered += 1
             continue
         seen.add(kid)
         domain = str(item.get("domain") or "").strip()[:64]
@@ -125,4 +138,4 @@ def parse_kp_candidates(raw: str) -> list[dict]:
                 "source_evidence_ids": evidence,
             }
         )
-    return candidates
+    return candidates, filtered

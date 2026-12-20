@@ -62,9 +62,10 @@ export const tcaLedgerApi = {
   personal: () => client.get('/tca/ledger/personal'),
   history: (knowledgeId) =>
     client.get(`/tca/ledger/history/${encodeURIComponent(knowledgeId)}`),
-  // 导出 Markdown：kind = project（传 projectId）/ personal / report（传 sessionId）
+  // 导出 Markdown：kind = project（传 project_id）/ personal / report（传 sessionId）。
+  // 注意：<a href> 不走 axios baseURL，必须自带 /api/v1 前缀（验收报告 P1-8）。
   exportUrl: (kind, id = '') =>
-    `/tca/ledger/export/${kind}${id ? `?session_id=${encodeURIComponent(id)}` : ''}`,
+    `/api/v1/tca/ledger/export/${kind}${id ? `?session_id=${encodeURIComponent(id)}` : ''}`,
 }
 
 // TRAIN 训练（§8.3）：针对性讲解（只讲缺口）+ 练习 + 变式复测 + 学习计划。
@@ -130,4 +131,18 @@ export const tcaArchiveApi = {
 export const tcaObsidianApi = {
   status: () => client.get('/tca/obsidian/status'),
   sync: (data) => client.post('/tca/obsidian/sync', data),
+}
+
+// AI-COLLAB 协作（§15 Phase 7）：登记任务 → 生成 → 人工确认 → 贡献声明。
+export const tcaCollabApi = {
+  create: (data) => client.post('/tca/collab', data),
+  list: () => client.get('/tca/collab'),
+  addTask: (collabId, data) =>
+    client.post(`/tca/collab/${encodeURIComponent(collabId)}/tasks`, data),
+  listTasks: (collabId) =>
+    client.get(`/tca/collab/${encodeURIComponent(collabId)}/tasks`),
+  confirmTask: (taskId) =>
+    client.post(`/tca/collab/tasks/${encodeURIComponent(taskId)}/confirm`),
+  finalize: (collabId) =>
+    client.post(`/tca/collab/${encodeURIComponent(collabId)}/finalize`),
 }
