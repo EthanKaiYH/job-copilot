@@ -37,10 +37,14 @@ def project_ledger(session: Session, project: TcaProject, owner_key: str) -> dic
 
     snapshots = TcaScanSnapshotRepository.list_by_project(session, project.project_id, owner_key)
     kps = TcaKnowledgePointRepository.list_by_project(session, project.project_id, owner_key)
-    # 证据直接用列表遍历：不能用 project_id 做 dict key，否则多文件证据被压成一条（P1-7）
+    # 验收报告 TCA-BUG-11：账本只展示基线（最新）扫描的证据；同一 ZIP 复扫时
+    # 旧扫描的证据不重复计入（否则两次扫描 27+27=54 条）。
+    baseline_scan_id = snapshots[0].scan_id if snapshots else ""
     evidence = TcaEvidenceRepository.list_by_project(
         session, project.project_id, owner_key, limit=10000
     )
+    if baseline_scan_id:
+        evidence = [e for e in evidence if e.scan_id == baseline_scan_id]
     return {
         "project_id": project.project_id,
         "name": project.name,

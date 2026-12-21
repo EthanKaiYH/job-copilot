@@ -23,6 +23,12 @@ const answerText = ref('')
 const submitting = ref(false)
 const lastResult = ref(null)
 const report = ref(null)
+
+// 验收报告 TCA-BUG-02：总分 pending（rubric 未核验）时禁止确认账本，
+// 避免把用户等级误降；后端 confirm_ledger 同样保持原等级，双保险。
+const canConfirmLedger = computed(
+  () => report.value?.decision?.total != null && report.value?.status !== 'ledger_updated'
+)
 const retesting = ref(false)
 
 const helpOptions = [
@@ -36,7 +42,7 @@ const statusMeta = {
   waiting_answer: '等待作答',
   answer_saved: '已保存（评估中）',
   answer_evaluated: '评估完成',
-  coverage_insufficient: '覆盖不足',
+  coverage_sufficient: '覆盖充分',
   paused: '已暂停',
   report_ready: '报告就绪',
   ledger_updated: '账本已更新',
@@ -274,7 +280,7 @@ onMounted(loadKnowledge)
           <el-button
             size="small"
             type="success"
-            :disabled="!['answer_evaluated', 'coverage_insufficient'].includes(session?.status)"
+            :disabled="!['answer_evaluated', 'coverage_sufficient'].includes(session?.status)"
             @click="finishSession"
           >
             结束并生成报告
@@ -381,11 +387,14 @@ onMounted(loadKnowledge)
       <div class="start-bar">
         <el-button
           type="primary"
-          :disabled="report.status === 'ledger_updated'"
+          :disabled="!canConfirmLedger"
           @click="confirmLedger"
         >
           {{ report.status === 'ledger_updated' ? '账本已更新' : '确认并更新账本' }}
         </el-button>
+        <p v-if="report && report.decision?.total == null" class="tca-hint">
+          待参考要点核验，不更新等级
+        </p>
         <el-button
           :disabled="retesting"
           @click="startRetest"

@@ -921,7 +921,9 @@ def _build_report(session: Session, sess: TcaAssessmentSession) -> dict:
         "ledger_proposal": {
             "knowledge_id": kp_rows[0].knowledge_id if kp_rows else "",
             "level_before": kp_rows[0].personal_level if kp_rows else "L0",
-            "level_after": decision["level"] or decision["conservative_level"] or "L0",
+            # 验收报告 TCA-BUG-02：总分 pending 时 level=None，不得用 "L0"
+            # 兜底把用户等级误降；保持原等级（level_before）。
+            "level_after": decision["level"] or (kp_rows[0].personal_level if kp_rows else "L0"),
             "confidence": decision["confidence"],
             "reasons": decision["reasons"],
             "requires_user_confirmation": True,
@@ -985,19 +987,23 @@ def confirm_ledger(session: Session, session_id: str, owner_key: str) -> dict:
         current_level=level_after,
         confidence=proposal["confidence"],
     )
-    TcaLevelHistoryRepository.create(
-        session,
-        history_id=_new_id("lhi"),
-        owner_key=owner_key,
-        knowledge_id=kp.knowledge_id,
-        level_from=kp.personal_level,
-        level_to=level_after,
-        reason="；".join(proposal["reasons"])[:2000],
-        attempt_refs=_dumps(
-            [a["attempt_id"] for a in report["attempts"]]
-        ),
-        changed_at=_now(),
-    )
+    # 验收报告 TCA-BUG-02：等级未变化时不写历史（只追加语义 = 有变化才追加），
+    # 避免 pending 报告把 L2 误记为 L0→L2 的回落史。
+    level_changed = level_after != level_from
+    if level_changed:
+        TcaLevelHistoryRepository.create(
+            session,
+            history_id=_new_id("lhi"),
+            owner_key=owner_key,
+            knowledge_id=kp.knowledge_id,
+            level_from=kp.personal_level,
+            level_to=level_after,
+            reason="；".join(proposal["reasons"])[:2000],
+            attempt_refs=_dumps(
+                [a["attempt_id"] for a in report["attempts"]]
+            ),
+            changed_at=_now(),
+        )
     TcaKnowledgePointRepository.update_review(
         session, kp, personal_level=level_after, review_status="confirmed"
     )
@@ -1009,7 +1015,7 @@ def confirm_ledger(session: Session, session_id: str, owner_key: str) -> dict:
         "level_from": level_from,
         "level_to": level_after,
         "confidence": proposal["confidence"],
-        "history_appended": True,
+        "history_appended": level_changed,
     }
 
 

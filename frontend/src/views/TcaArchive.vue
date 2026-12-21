@@ -57,7 +57,7 @@ async function restoreQuestion(item) {
     submitResult.value = null
     batchText.value = ''
     // 参考答案单独端点查看（题面响应不含 rubric 正文）
-    if (data.rubric) reference.value = data.rubric
+    if (res.data.rubric) reference.value = JSON.stringify(res.data.rubric, null, 2)
   } catch (err) {
     error.value = err?.message || '题面恢复失败'
   }
@@ -82,7 +82,9 @@ async function submitBatch() {
     const res = await tcaArchiveApi.archiveAnswers(question.value.question_id, [
       { source: batchSource.value, content: batchText.value },
     ])
-    submitResult.value = res
+    // 验收报告 TCA-BUG-08：模板按 submitResult.archived.length 取数，
+    // 必须存 res.data（整个 axios response 会导致 undefined.length 白屏）。
+    submitResult.value = res.data
     batchText.value = ''
     await loadArchives()
   } catch (err) {

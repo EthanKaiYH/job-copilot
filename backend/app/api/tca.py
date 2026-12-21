@@ -905,9 +905,12 @@ async def create_collab(
 ):
     """创建 AI-COLLAB 会话（§15 Phase 7）：必须挂真实项目。"""
     try:
-        return ok(tca_collab_service.create_collab(
+        # 验收报告 TCA-BUG-04：创建后必须 commit，否则下一请求 404
+        result = tca_collab_service.create_collab(
             session, data.project_id, owner_key, data.topic
-        ))
+        )
+        session.commit()
+        return ok(result)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

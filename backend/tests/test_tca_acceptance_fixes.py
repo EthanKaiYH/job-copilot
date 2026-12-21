@@ -63,20 +63,34 @@ def test_all_filtered_candidates_surface_warning():
 # —— P1-9：项目删除表清单覆盖全部 TCA 表 ——
 
 
+# —— TCA-BUG-05：删除表覆盖全部 16 张 TCA 表 ——
+
+
 def test_delete_tables_cover_all_tca_tables():
-    # tca_projects 本身在 _DELETE_TABLES 之外单独删，其余全部级联
-    tables = set(tca_project_service._DELETE_TABLES) | {"tca_projects"}
-    for required in (
-        "tca_projects",
-        "tca_scan_snapshots",
-        "tca_evidence",
-        "tca_knowledge_points",
-        "tca_assessment_sessions",
-        "tca_questions",
-        "tca_answer_archives",
+    # 8 张直接 project_id + 8 张子查询 + tca_projects 本身
+    direct = set(tca_project_service._DIRECT_PROJECT_TABLES)
+    subquery_tables = {sub for sub, _, _, _ in tca_project_service._SUBQUERY_TABLES}
+    assert len(direct) == 8
+    assert len(subquery_tables) == 8
+    assert direct | subquery_tables | {"tca_projects"} == {
         "tca_collab_sessions",
-    ):
-        assert required in tables, f"项目删除未覆盖 {required}"
+        "tca_interview_reports",
+        "tca_training_plans",
+        "tca_questions",
+        "tca_assessment_sessions",
+        "tca_knowledge_points",
+        "tca_evidence",
+        "tca_scan_snapshots",
+        "tca_collab_tasks",
+        "tca_answer_archives",
+        "tca_teaching_events",
+        "tca_level_history",
+        "tca_competency_records",
+        "tca_dimension_evidence",
+        "tca_help_events",
+        "tca_question_attempts",
+        "tca_projects",
+    }
 
 
 # —— 集成（MySQL 不可达时整组跳过）——
@@ -243,6 +257,220 @@ def test_session_endpoints_return_envelope(client):
 
     resp2 = client.get("/api/v1/tca/sessions/sess-missing", headers=headers)
     assert resp2.status_code == 404
+
+
+# —— 第二轮验收报告（2026-12-21）——
+
+
+def _make_env(monkeypatch, personal_level="L2"):
+    """项目 + 已确认 KP（personal_level 可指定），返回 (session, project, kp)。"""
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from app.repositories import (
+        DatabaseManager,
+        TcaKnowledgePointRepository,
+        TcaProjectRepository,
+    )
+
+    session = DatabaseManager.get_session()
+    project_id = f"acc2-{uuid4().hex[:12]}"
+    now = datetime.now(timezone.utc)
+    project = TcaProjectRepository.create(
+        session,
+        project_id=project_id,
+        owner_key="admin",
+        name="Acc2",
+        slug=f"acc2-{uuid4().hex[:8]}",
+        source_type="zip",
+        created_at=now,
+        updated_at=now,
+    )
+    kp = TcaKnowledgePointRepository.create(
+        session,
+        knowledge_id=f"{project_id}.core.basic",
+        project_id=project.project_id,
+        owner_key="admin",
+        scan_id="scan_manual",
+        domain="core",
+        topic_slug="basic",
+        title="基础原理",
+        review_status="confirmed",
+        personal_level=personal_level,
+    )
+    session.commit()
+    return session, project, kp
+
+
+@pytestmark_integration
+def test_pending_rubric_confirm_keeps_level(tmp_path, monkeypatch):
+    """TCA-BUG-02：rubric pending（总分 None）+ confirm_ledger 不降级、无假历史。"""
+    from app.repositories import TcaKnowledgePointRepository, TcaLevelHistoryRepository
+    from app.services import tca_assess_service
+
+    session, project, kp = _make_env(monkeypatch, personal_level="L2")
+
+    def fake_generate_question(session_, sess, k, order, followup_text):
+        return {
+            "question_id": f"q-{k.knowledge_id}-1",
+            "question_type": "open",
+            "coverage": "principle",
+            "stem": f"请解释 {k.title} 的核心原理",
+            "rubric": {
+                "acceptable_points": [],
+                "project_evidence": [],
+                "key_mechanisms": [],
+                "common_misconceptions": [],
+                "verification_status": "pending",
+                "verification_scope": "static",
+            },
+        }
+
+    def fake_evaluate(session_, sess, question, attempt):
+        # 全部维度 pending → 总分 None → decision.level None
+        return {
+            "claims": [],
+            "correct_points": [],
+            "gaps": [],
+            "dimension_scores": {
+                "principle": None,
+                "implementation": None,
+                "reasoning": None,
+                "verification": None,
+                "transfer": None,
+            },
+            "dimension_reasons": {},
+            "needs_followup": False,
+            "next_question": None,
+            "confidence": 0.5,
+        }
+
+    monkeypatch.setattr(tca_assess_service, "_generate_question", fake_generate_question)
+    monkeypatch.setattr(tca_assess_service, "_evaluate_answer", fake_evaluate)
+    monkeypatch.setattr(tca_assess_service.settings, "tca_assess_enabled", True)
+
+    try:
+        sess = tca_assess_service.create_session(
+            session, project, [kp.knowledge_id], "admin"
+        )
+        session.commit()
+        tca_assess_service._current_question(session, sess)  # 确认已备好首题
+        tca_assess_service.submit_answer(
+            session, sess.session_id, "admin",
+            raw_answer="我的回答", idempotency_key="idem-acc-1",
+        )
+        session.commit()
+        report = tca_assess_service.finish(session, sess.session_id, "admin")
+        assert report["decision"]["total"] is None
+        assert report["ledger_proposal"]["level_after"] == "L2"
+
+        result = tca_assess_service.confirm_ledger(session, sess.session_id, "admin")
+        assert result["history_appended"] is False
+        assert result["level_to"] == "L2"
+
+        refreshed = TcaKnowledgePointRepository.get_by_knowledge_id(
+            session, kp.knowledge_id
+        )
+        assert refreshed.personal_level == "L2", "pending 报告把 L2 误降为 L0"
+
+        rows = TcaLevelHistoryRepository.list_by_owner_and_kp(
+            session, "admin", kp.knowledge_id
+        )
+        assert all(
+            not (r.level_from == "L2" and r.level_to == "L0")
+            for r in rows
+        ), "出现 L2→L0 的误降历史"
+    finally:
+        session.close()
+
+
+@pytestmark_integration
+def test_interview_last_answer_clears_current_question(tmp_path, monkeypatch):
+    """TCA-BUG-03：最后一题答完后 current_question_id 清空。"""
+    from app.services import tca_interview_service
+
+    session, project, kp = _make_env(monkeypatch)
+
+    def fake_generate_question(session_, sess, k, order, followup_text):
+        return {
+            "question_id": f"iq-{k.knowledge_id}-1",
+            "question_type": "open",
+            "coverage": "principle",
+            "stem": f"深挖 {k.title}",
+            "rubric": {"acceptable_points": ["要点"], "verification_status": "ready"},
+        }
+
+    monkeypatch.setattr(tca_interview_service, "_generate_question", fake_generate_question)
+
+    try:
+        sess = tca_interview_service.start_interview(
+            session, project, [kp.knowledge_id], "admin"
+        )
+        session.commit()
+        question = tca_interview_service._current_question(session, sess)
+        assert question is not None
+        tca_interview_service.submit_answer(
+            session, sess, "admin",
+            raw_answer="回答", idempotency_key="idem-iq-1",
+        )
+        session.commit()
+        assert sess.current_question_id in (None, ""), "最后一题答完未清空 current_question_id"
+        state = tca_interview_service.get_interview_state(session, sess.session_id, "admin")
+        assert state["current_question"] is None
+        report = tca_interview_service.finish_interview(session, sess.session_id, "admin")
+        assert "dimension_scores" in report
+    finally:
+        session.close()
+
+
+@pytestmark_integration
+def test_collab_create_then_list_tasks(client):
+    """TCA-BUG-04：创建 COLLAB 后 commit，GET tasks 200、DB 有行。"""
+    from app.core.security import create_token
+
+    headers = {"X-Admin-Token": create_token("admin")}
+    slug = f"collab-{os.getpid()}-{int(__import__('time').time())}"
+    create = client.post(
+        "/api/v1/tca/projects",
+        json={"name": "Collab", "slug": slug, "source_type": "zip"},
+        headers=headers,
+    )
+    project_id = create.json()["data"]["project_id"]
+
+    created = client.post(
+        "/api/v1/tca/collab",
+        json={"project_id": project_id, "topic": "异步任务拆分"},
+        headers=headers,
+    )
+    assert created.status_code == 200, created.text
+    collab_id = created.json()["data"]["collab_id"]
+
+    tasks = client.get(f"/api/v1/tca/collab/{collab_id}/tasks", headers=headers)
+    assert tasks.status_code == 200, tasks.text
+    assert tasks.json()["success"] is True
+
+
+@pytestmark_integration
+def test_project_ledger_evidence_uses_baseline_scan(tmp_path, monkeypatch):
+    """TCA-BUG-11：同一 ZIP 扫两次，账本证据只计基线（最新）扫描。"""
+    from app.services import tca_ledger_service
+
+    session, project, _kp = _make_env(monkeypatch)
+    zip_bytes = _make_zip(
+        {
+            "src/a.py": b"class A:\n    def m(self): pass\n",
+            "src/b.py": b"class B:\n    def n(self): pass\n",
+        }
+    )
+    try:
+        first = _scan_zip(tmp_path, monkeypatch, zip_bytes, project)
+        second = _scan_zip(tmp_path, monkeypatch, zip_bytes, project)
+        assert first.evidence_count == second.evidence_count == 2
+        ledger = tca_ledger_service.project_ledger(session, project, "admin")
+        assert ledger["scan_baseline"] == second.scan_id
+        assert len(ledger["evidence"]) == 2, f"账本证据重复：{len(ledger['evidence'])}"
+    finally:
+        session.close()
 
 
 @pytest.fixture()

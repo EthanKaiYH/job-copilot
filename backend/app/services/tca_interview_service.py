@@ -262,11 +262,12 @@ def submit_answer(
         idempotency_key=idempotency_key,
     )
     TcaQuestionRepository.update_fields(question, answered=True)
-    TcaAssessmentSessionRepository.update_fields(sess, status=INTERVIEW_ANSWER_SAVED)
-    session.commit()
-
     next_kp = _next_knowledge(session, sess)
     if next_kp is not None:
+        # 还有下一个知识点：换题，状态回到就绪
+        TcaAssessmentSessionRepository.update_fields(
+            sess, status=INTERVIEW_QUESTION_READY
+        )
         _prepare_next_question(session, sess, next_kp, next_order=question.order_no + 1)
         session.commit()
         return {
@@ -275,6 +276,12 @@ def submit_answer(
             "current_question": _question_brief(_current_question(session, sess)),
             "next": True,
         }
+    # 验收报告 TCA-BUG-03：最后一题答完必须清空 current_question_id，
+    # 否则前端一直显示旧题面、结束按钮不出现。
+    TcaAssessmentSessionRepository.update_fields(
+        sess, status=INTERVIEW_ANSWER_SAVED, current_question_id=None
+    )
+    session.commit()
     return {**_attempt_out(attempt), "status": INTERVIEW_ANSWER_SAVED, "next": False}
 
 

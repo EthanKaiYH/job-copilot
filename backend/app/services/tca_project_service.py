@@ -80,20 +80,14 @@ def get_tca_project_entity(session: Session, project_id: str, owner_key: str):
     return entity
 
 
-# 项目删除时一并清理的 TCA 表（按依赖顺序；评估链路的表以字符串
-# project_id 关联，不设外键，删项目后必须清理避免孤儿数据）。
-_DELETE_TABLES = (
-    "tca_collab_tasks",
+# 项目删除时一并清理的 TCA 表。
+# 验收报告 TCA-BUG-05：只有 8 张表有直接 project_id 列，其余表必须按
+# 外键子查询定位（否则 DELETE ... WHERE project_id 直接 500）。
+# 子表先删（依赖父表主键定位），父表后删，最后删项目本身。
+_DIRECT_PROJECT_TABLES = (
     "tca_collab_sessions",
-    "tca_answer_archives",
     "tca_interview_reports",
     "tca_training_plans",
-    "tca_teaching_events",
-    "tca_level_history",
-    "tca_competency_records",
-    "tca_dimension_evidence",
-    "tca_help_events",
-    "tca_question_attempts",
     "tca_questions",
     "tca_assessment_sessions",
     "tca_knowledge_points",
@@ -101,16 +95,38 @@ _DELETE_TABLES = (
     "tca_scan_snapshots",
 )
 
+# (子表, 子表外键列, 父表, 父表主键列)
+_SUBQUERY_TABLES = (
+    ("tca_collab_tasks", "collab_id", "tca_collab_sessions", "collab_id"),
+    ("tca_answer_archives", "question_id", "tca_questions", "question_id"),
+    ("tca_teaching_events", "session_id", "tca_assessment_sessions", "session_id"),
+    ("tca_level_history", "knowledge_id", "tca_knowledge_points", "knowledge_id"),
+    ("tca_competency_records", "knowledge_id", "tca_knowledge_points", "knowledge_id"),
+    ("tca_dimension_evidence", "session_id", "tca_assessment_sessions", "session_id"),
+    ("tca_help_events", "session_id", "tca_assessment_sessions", "session_id"),
+    ("tca_question_attempts", "session_id", "tca_assessment_sessions", "session_id"),
+)
+
 
 def delete_tca_project(session: Session, project_id: str, owner_key: str) -> bool:
-    """删除项目及其全部 TCA 关联数据（验收报告 P1-9）。
+    """删除项目及其全部 TCA 关联数据（验收报告 P1-9 / TCA-BUG-05）。
 
     越权一律视为不存在（返回 False），不泄露存在性。
     """
     entity = get_tca_project_entity(session, project_id, owner_key)
     if entity is None:
         return False
-    for table in _DELETE_TABLES:
+    # 子表：DELETE FROM sub WHERE fk IN (SELECT pk FROM parent WHERE project_id=:pid)
+    for sub, fk, parent, pk in _SUBQUERY_TABLES:
+        session.execute(
+            text(
+                f"DELETE FROM {sub} WHERE {fk} IN "
+                f"(SELECT {pk} FROM {parent} WHERE project_id = :pid)"
+            ),
+            {"pid": project_id},
+        )
+    # 父表：直接 project_id
+    for table in _DIRECT_PROJECT_TABLES:
         session.execute(
             text(f"DELETE FROM {table} WHERE project_id = :pid"), {"pid": project_id}
         )

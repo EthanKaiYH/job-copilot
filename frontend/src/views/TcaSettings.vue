@@ -38,10 +38,12 @@ async function doSync() {
   error.value = ''
   syncResult.value = null
   try {
-    syncResult.value = await tcaObsidianApi.sync({
+    // 验收报告 TCA-BUG-09：模板按 syncResult.status 取数，必须存 res.data
+    const res = await tcaObsidianApi.sync({
       markdown: markdown.value,
       filename: filename.value,
     })
+    syncResult.value = res.data
   } catch (err) {
     error.value = err?.message || '同步失败'
   } finally {

@@ -84,10 +84,13 @@ export const tcaTrainApi = {
   retest: (sessionId, knowledgeId) =>
     client.post(`/tca/train/${encodeURIComponent(sessionId)}/retest`, { knowledge_id: knowledgeId }),
   // 学习计划（§8.3）：teach → read → practice → retest
-  createPlan: (projectId, knowledgeIds) =>
-    client.post('/tca/train/plan', null, {
-      params: { project_id: projectId, knowledge_ids: knowledgeIds },
-    }),
+  // 验收报告 TCA-BUG-06：axios 默认把数组序列化成 knowledge_ids[]=a，
+  // FastAPI 要重复键 knowledge_ids=a；用 URLSearchParams 逐个 append。
+  createPlan: (projectId, knowledgeIds) => {
+    const params = new URLSearchParams({ project_id: projectId })
+    for (const kid of knowledgeIds || []) params.append('knowledge_ids', kid)
+    return client.post('/tca/train/plan', null, { params })
+  },
   plans: () => client.get('/tca/train/plans'),
   stepDone: (planId, stepId) =>
     client.post(`/tca/train/plans/${encodeURIComponent(planId)}/steps/${encodeURIComponent(stepId)}/done`),

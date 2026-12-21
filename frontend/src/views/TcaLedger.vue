@@ -21,6 +21,11 @@ const projectLedger = ref(null)
 
 const levels = ['L0', 'L1', 'L2', 'L3', 'L4']
 
+// 验收报告 TCA-BUG-10：confidence 是 low/medium/high 标签而非数字，
+// (confidence * 100).toFixed(0) 会渲染 NaN%。
+const confidenceLabels = { low: '低', medium: '中', high: '高' }
+const confidenceText = (v) => confidenceLabels[v] || v || '—'
+
 const levelBars = computed(() => {
   const counts = personal.value.summary?.levels || {}
   const max = Math.max(1, ...levels.map((l) => counts[l] || 0))
@@ -132,7 +137,7 @@ onMounted(() => {
             <tr v-for="item in personal.knowledge_points" :key="item.knowledge_id">
               <td><code>{{ item.knowledge_id }}</code></td>
               <td><span class="tca-level-pill">{{ item.current_level }}</span></td>
-              <td>{{ (item.confidence * 100).toFixed(0) }}%</td>
+              <td>{{ confidenceText(item.confidence) }}</td>
               <td>{{ (item.projects || []).join(', ') || '—' }}</td>
               <td>{{ item.attempt_stats?.attempts || 0 }}</td>
               <td class="tca-help">{{ Object.entries(item.attempt_stats?.help_levels || {}).map(([k, v]) => `${k}:${v}`).join(' ') || '—' }}</td>
