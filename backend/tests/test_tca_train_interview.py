@@ -145,7 +145,7 @@ def env(tmp_path, monkeypatch):
 def _fake_train_chat():
     """假 LLM：按 prompt 内容分发讲解 / 计划 JSON。"""
 
-    def fake(llm, user_msg: str) -> str:
+    def fake(llm, system_prompt, user_msg: str) -> str:
         if "生成讲解 JSON" in user_msg:
             kid = re.search(r"knowledge_id：(\S+)", user_msg)
             kid = kid.group(1) if kid else "kp"
@@ -180,7 +180,7 @@ def _fake_train_chat():
 def _fake_interview_chat():
     """假 LLM：四维报告 JSON。"""
 
-    def fake(llm, user_msg: str) -> str:
+    def fake(llm, system_prompt, user_msg: str) -> str:
         return json.dumps(
             {
                 "dimension_scores": {

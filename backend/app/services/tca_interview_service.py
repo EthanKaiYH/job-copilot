@@ -277,9 +277,9 @@ def submit_answer(
             "next": True,
         }
     # 验收报告 TCA-BUG-03：最后一题答完必须清空 current_question_id，
-    # 否则前端一直显示旧题面、结束按钮不出现。
+    # 否则前端一直显示旧题面、结束按钮不出现。列 NOT NULL（default=""），用空串。
     TcaAssessmentSessionRepository.update_fields(
-        sess, status=INTERVIEW_ANSWER_SAVED, current_question_id=None
+        sess, status=INTERVIEW_ANSWER_SAVED, current_question_id=""
     )
     session.commit()
     return {**_attempt_out(attempt), "status": INTERVIEW_ANSWER_SAVED, "next": False}
