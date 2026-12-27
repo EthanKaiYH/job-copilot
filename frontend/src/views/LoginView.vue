@@ -101,7 +101,7 @@ async function submitAdmin() {
   <div class="login-page">
     <div class="login-card">
       <div class="brand">
-        <span class="brand-logo" aria-hidden="true">JC</span>
+        <span class="brand-mark" aria-hidden="true">J</span>
         <div class="brand-text">
           <span class="brand-name">Job Copilot</span>
           <span class="brand-sub">求职助手 Agent 平台</span>
@@ -225,10 +225,11 @@ async function submitAdmin() {
 .login-card {
   width: 100%;
   max-width: 400px;
-  background: var(--surface-1);
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
+  background: var(--bg-card);
+  border: 1px solid var(--border-sand);
+  border-radius: 16px;
   padding: 32px;
+  box-shadow: var(--shadow-warm-md);
 }
 
 .brand {
@@ -238,15 +239,20 @@ async function submitAdmin() {
   margin-bottom: 24px;
 }
 
-.brand-logo {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
+.brand-mark {
   display: grid;
   place-items: center;
-  color: white;
-  background: #2856b6;
+  width: 38px;
+  height: 38px;
+  padding-bottom: 2px;
+  border-radius: 11px;
+  background: var(--accent-terracotta);
+  color: var(--accent-fg);
+  font-family: var(--font-serif);
+  font-size: 21px;
   font-weight: 700;
+  line-height: 1;
+  box-shadow: var(--shadow-warm-sm);
 }
 
 .brand-text {
@@ -287,10 +293,10 @@ async function submitAdmin() {
 }
 
 .tab.active {
-  background: var(--surface-1);
-  color: var(--text-1);
+  background: var(--bg-card);
+  color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--shadow-warm-sm);
 }
 
 .tip {

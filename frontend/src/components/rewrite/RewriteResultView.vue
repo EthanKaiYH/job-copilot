@@ -4,12 +4,12 @@ import { ElMessage } from 'element-plus'
 import { exportApi, notifyError } from '../../api'
 import { downloadMarkdown } from '../../utils/clipboard'
 import { useAnalysisStore } from '../../stores/analysis'
-import { useConversationStore } from '../../stores/conversation'
+import { useUiStore } from '../../stores/ui'
 
 // 主区项目优化视图：点击会话树的优化子节点后展示全量结果。
 // 数据源为 /resume/project/rewrite/detail，字段与旧版优化响应同构。
 const analysis = useAnalysisStore()
-const conv = useConversationStore()
+const ui = useUiStore()
 const copied = ref('')
 const exporting = ref(false)
 
@@ -68,7 +68,7 @@ function fmt(ts) {
         </span>
         <span class="head-actions">
           <el-button size="small" :loading="exporting" @click="onExport">导出</el-button>
-          <el-button size="small" @click="conv.backToConversation()">返回会话</el-button>
+          <el-button size="small" @click="ui.goTab('rag')">返回会话</el-button>
         </span>
       </header>
 
@@ -125,7 +125,7 @@ function fmt(ts) {
   font-size: 14px;
   font-weight: 600;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--border, #e5e6eb);
+  border-bottom: 1px solid var(--border);
   margin-bottom: 14px;
 }
 .head-actions {
@@ -135,7 +135,7 @@ function fmt(ts) {
 .time-hint {
   font-weight: 400;
   font-size: 12px;
-  color: var(--text-secondary, #909399);
+  color: var(--text-secondary);
   margin-left: 8px;
 }
 .block-title {

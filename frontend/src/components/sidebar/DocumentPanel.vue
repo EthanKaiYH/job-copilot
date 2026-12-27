@@ -117,7 +117,7 @@ async function onVersionChange(versionId) {
       <el-tag size="small" :type="d.status === 'indexed' ? 'success' : d.status === 'failed' ? 'danger' : 'info'">
         {{ d.status }}
       </el-tag>
-      <el-icon style="cursor: pointer; color: #909399" @click="onRemove(d)"><Delete /></el-icon>
+      <el-icon style="cursor: pointer; color: var(--text-muted)" @click="onRemove(d)"><Delete /></el-icon>
     </div>
 
     <template v-if="resume.versions.length">

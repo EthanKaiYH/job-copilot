@@ -196,7 +196,7 @@ async function onShotChange(e) {
   height: 100%;
   overflow: hidden;
   border-radius: inherit;
-  background: var(--text-1);
+  background: var(--accent-terracotta);
   transition: width 0.45s cubic-bezier(0.4, 0, 0.2, 1);
 }
 /* 阶段之间是模型调用，百分比会停留几秒：流光表示"还在跑"，但不伪造进度 */

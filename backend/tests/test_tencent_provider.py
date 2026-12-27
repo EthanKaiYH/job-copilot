@@ -40,6 +40,24 @@ def _tencent_key(monkeypatch):
     monkeypatch.setattr(settings, "dashscope_api_key", "sk-test-dashscope", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _restore_model_list(monkeypatch):
+    """生产清单已清空（2026-12-22）；这里显式填回以验证通道代码本身仍可用。"""
+    monkeypatch.setattr(
+        settings,
+        "tencent_tokenhub_models",
+        [
+            "hy4",
+            "hy3",
+            "hy4-flash",
+            "glm-5.3-flash",
+            "deepseek/deepseek-flash",
+            "minimax-m3.1-flash",
+        ],
+        raising=False,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 1. provider 解析
 # ---------------------------------------------------------------------------

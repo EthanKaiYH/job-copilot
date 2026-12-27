@@ -30,15 +30,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 # OpenAI 兼容模式（对老模型同样可用），由 llm_factory 按模型自动选择客户端。
 SELECTABLE_LLM_MODELS: list[str] = [
     # 走 OpenAI 兼容模式的这一代新模型
-    "qwen3.8-max",  # 12 / 36     旗舰：深度思考 + 视觉理解
     "qwen3.8-flash",  # 0.8 / 2.7   最便宜，适合压缩/校验/重排等高频任务
     "qwen3.8-omni-flash",  # 价格未在 /api/v1/models 返回；全模态，2026-10-22 实测兼容模式可用
-    "qwen3.8-2.4t-a95b",  # 12 / 36     超大参数（2.4T 总参 / A95B 激活），纯文本
     "qwen3.7-flash",  # 2026-10-22 加入：对普通用户开放
     "deepseek-v4.1-flash",  # 1 / 4       第三方（DeepSeek），1M 上下文，性价比高
-    "kimi-k3",  # 20 / 100    第三方（Moonshot），深度思考 + 视觉理解
-    # 走 ChatTongyi 原生端点的老模型
-    "qwen-plus",  # 4.8 / 48    老一代主模型
+    # 2026-12-22 按产品要求移除偏贵模型：qwen3.8-max / qwen3.8-2.4t-a95b / kimi-k3 /
+    # qwen-plus（含原走 ChatTongyi 原生端点的老模型）。
     # qwen-flash（1.2 / 12）已于 2026-10-22 免费额度耗尽，从清单移除；
     # 换成 qwen3.8-flash + qwen3.8-omni-flash 两个模型（各自有独立免费额度）。
 ]
@@ -49,14 +46,8 @@ SELECTABLE_LLM_MODELS: list[str] = [
 # 为什么另起一份清单而不是塞进 SELECTABLE_LLM_MODELS：两条通道的 base_url 与
 # api_key 不同，混在一个列表里就只能靠模型名去猜 provider；分开写让 provider
 # 判断变成显式的事实来源，也避免 LLM_MODEL 这类全局默认被误设到另一家。
-TENCENT_TOKENHUB_MODELS: list[str] = [
-    "hy4",  # 混元旗舰，默认开思考
-    "hy3",
-    "hy4-flash",  # 用户口语里的 "hy4flash"，真实 ID 带连字符
-    "glm-5.3-flash",  # 智谱
-    "deepseek/deepseek-flash",  # 注意 ID 内含斜杠
-    "minimax-m3.1-flash",  # MiniMax
-]
+# 腾讯 TokenHub 模型已于 2026-12-22 按要求全部从可选清单移除。
+TENCENT_TOKENHUB_MODELS: list[str] = []
 
 # 能否关思考，实测（2026-11-18）分三档，别按模型名猜：
 #   - thinking={"type":"disabled"} 生效：hy4 / hy3 / hy4-flash / deepseek-flash
@@ -72,10 +63,7 @@ TENCENT_THINKING_DISABLED_MODELS: list[str] = [
 ]
 
 # —— AutoClaw 本地桥（第三、四条 provider 通道，2026-11-29 接入）——
-# Local OpenAI-compatible bridge
-# 代码、只是账号与端口不同：
-#   18880（AutoClaw 账号 B / ollama 车道，余额约 1.7w）= 默认接入
-#   18879（AutoClaw 账号 A / llamacpp 车道，余额约 7.4k）= 2026-11-29 追加
+# Local OpenAI-compatible bridges use distinct ports.
 # 两台桥的 GET /v1/models 返回**完全相同的 6 个模型 id**，所以不能只按模型 id
 # 区分通道：ollama 车道沿用原始 id（zai_*），llamacpp 车道的模型在 job-copilot
 # 侧统一加 `llamacpp/` 前缀，请求上游时再把前缀剥掉（见 llm_factory）。
@@ -94,14 +82,8 @@ TENCENT_THINKING_DISABLED_MODELS: list[str] = [
 # 桥的内核是"每账号单并发生成"（InFlightQueue 串行化）：一个长请求在跑时，
 # 同车道的后续请求只能排队。ollama 车道常被 RepoReviewer 实验占满，需要
 # 低延迟时优先选 llamacpp 车道的模型。
-AUTOCLAW_BRIDGE_MODEL_IDS: list[str] = [
-    "zai_glm-5.3-flash",  # 实测工具调用/流式相关最稳，日常首选
-    "zai_glm-x-preview",  # GLM-5.4 预览，旗舰
-    "zai_glm-5.3-flashx-legal",  # 法律向 FlashX
-    "zaicoding_glm-5.3",  # 代码向
-    "zai_auto",  # 车道内自动路由
-    "zai_auto-fast",  # 车道内自动路由（偏快）
-]
+# AutoClaw 模型已于 2026-12-22 按要求全部从可选清单移除。
+AUTOCLAW_BRIDGE_MODEL_IDS: list[str] = []
 
 # 车道 B（18880）：沿用桥上的原始 id。
 AUTOCLAW_OLLAMA_MODELS: list[str] = list(AUTOCLAW_BRIDGE_MODEL_IDS)
@@ -164,7 +146,7 @@ class Settings(BaseSettings):
     dashscope_api_key: str = ""
     deepseek_api_key: str = ""
 
-    llm_model: str = "qwen3.8-max"
+    llm_model: str = "qwen3.8-flash"
     multimodal_model: str = "qwen-vl-plus"
 
     # 可更换的模型清单：换主模型/小模型时从这里挑，改 LLM_MODEL 即可，无需动代码。
@@ -231,9 +213,6 @@ class Settings(BaseSettings):
         "qwen3.8-flash",  # 0.8 / 2.7
         "qwen3.8-omni-flash",  # 全模态，价未公示；2026-10-22 实测可用
         "deepseek-v4.1-flash",  # 1 / 4
-        "qwen-plus",  # 4.8 / 48
-        "qwen3.8-2.4t-a95b",  # 12 / 36
-        "kimi-k3",  # 20 / 100
     ]
 
     # DashScope 默认超时 300 秒、ChatTongyi 默认 max_retries=10，
@@ -453,6 +432,15 @@ class Settings(BaseSettings):
     rate_limit_login_per_10min: int = 5
 
     resources_root: str = str(_BACKEND_ROOT / "resources")
+    # RCC 需求澄清训练的数据根（按 owner 哈希分目录存放 index.csv 与 rounds/<round_id>/）
+    rcc_data_root: str = str(_BACKEND_ROOT / "data" / "rcc")
+
+    # —— 业务代码推演（ICT）运行时数据根 ——
+    # 默认 <backend>/data/ict（backend/data/ 已被 Git 忽略）；目录结构见
+    # services/ict_training_service.py：<ict_data_root>/<owner_hash>/index.csv +
+    # rounds/<round_id>/score.md。目录名用 owner_hash，不直接落原始 owner / 用户 ID。
+    # 只由服务端解析，模型不能传入任意绝对路径。
+    ict_data_root: str = str(_BACKEND_ROOT / "data" / "ict")
 
     def model_post_init(self, __context) -> None:
         # AUTH_SECRET 在生产环境是硬性前置条件：缺了就在启动期明确报错，

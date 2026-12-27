@@ -216,9 +216,13 @@ class TestCompatibleModeRouting:
         assert "qwen3.8-max" not in llm.fallback_models
         assert "qwen3.8-flash" not in llm.fallback_models
 
-    def test_compatible_chain_keeps_legacy_models(self):
+    def test_compatible_chain_keeps_only_remaining_cheap_models(self):
         llm = build_chat_llm("qwen3.8-max")
-        assert "qwen-plus" in llm.fallback_models
+        assert "deepseek-v4.1-flash" in llm.fallback_models
+        assert "qwen3.8-omni-flash" in llm.fallback_models
+        # 2026-12-22 移除的偏贵模型 / 腾讯 / AutoClaw 不应再进入降级链
+        for removed in ("qwen-plus", "qwen3.8-2.4t-a95b", "kimi-k3", "hy4", "zai_glm-5.3-flash"):
+            assert removed not in llm.fallback_models
 
     def test_kimi_k3_sampling_params_are_fixed(self):
         """kimi-k3 只接受 temperature=1 且不支持 top_p（实测 400）。"""

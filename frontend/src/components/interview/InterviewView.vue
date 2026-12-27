@@ -6,6 +6,7 @@ import { downloadMarkdown } from '../../utils/clipboard'
 import { useInterviewStore } from '../../stores/interview'
 import { useConversationStore } from '../../stores/conversation'
 import { useAnalysisStore } from '../../stores/analysis'
+import { useUiStore } from '../../stores/ui'
 
 // 主区面试视图：进行中/可续答 + 已完成回放共用一套气泡渲染。
 // 进行中场次的状态由 interview.resumeSession 从 interview_messages 重建，
@@ -13,6 +14,7 @@ import { useAnalysisStore } from '../../stores/analysis'
 const interview = useInterviewStore()
 const conv = useConversationStore()
 const analysis = useAnalysisStore()
+const ui = useUiStore()
 const exportingId = ref('')
 const scrollEl = ref(null)
 
@@ -125,7 +127,7 @@ function msgLabel(m) {
               :loading="exportingId === interview.transcript.session.session_id"
               @click="onExport(interview.transcript.session.session_id)"
             >导出</el-button>
-            <el-button size="small" @click="conv.backToConversation()">返回会话</el-button>
+            <el-button size="small" @click="ui.goTab('rag')">返回会话</el-button>
           </span>
         </header>
 
@@ -157,7 +159,7 @@ function msgLabel(m) {
             <el-tag size="small" type="warning">进行中</el-tag>
             <span class="round-hint">第 {{ interview.doneRounds.length + 1 }} 轮</span>
           </span>
-          <el-button size="small" @click="conv.backToConversation()">返回会话</el-button>
+          <el-button size="small" @click="ui.goTab('rag')">返回会话</el-button>
         </header>
 
         <!-- 当前题目 -->
@@ -216,7 +218,7 @@ function msgLabel(m) {
           <div>{{ interview.summary.overall_summary || interview.summary.evaluation }}</div>
           <div class="summary-actions">
             <el-button size="small" type="primary" :loading="interview.starting" @click="onRestart">再来一轮</el-button>
-            <el-button size="small" @click="conv.backToConversation()">返回会话</el-button>
+            <el-button size="small" @click="ui.goTab('rag')">返回会话</el-button>
           </div>
         </div>
       </template>
@@ -251,7 +253,7 @@ function msgLabel(m) {
   font-size: 14px;
   font-weight: 600;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--border, #e5e6eb);
+  border-bottom: 1px solid var(--border-sand);
   margin-bottom: 12px;
 }
 .head-actions {
@@ -261,7 +263,7 @@ function msgLabel(m) {
 .round-hint {
   font-weight: 400;
   font-size: 12px;
-  color: var(--text-secondary, #909399);
+  color: var(--text-secondary);
   margin-left: 8px;
 }
 .iv-row {
@@ -277,29 +279,32 @@ function msgLabel(m) {
 }
 .iv-bubble {
   max-width: 78%;
-  background: var(--el-fill-color-light, #f7f8fa);
-  border-radius: 8px;
-  padding: 8px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-sand);
+  border-radius: 10px;
+  padding: 9px 12px;
   font-size: 13px;
-  line-height: 1.65;
+  line-height: 1.7;
+  color: var(--text-primary);
 }
 .iv-user .iv-bubble {
-  background: var(--el-color-primary-light-9, #ecf5ff);
+  background: var(--bg-muted);
+  border-color: var(--border-sand);
 }
 .iv-evaluation .iv-bubble {
-  background: #fdf6ec;
-  border: 1px solid #faecd8;
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
 }
 .iv-label {
   display: inline-block;
   font-size: 11px;
-  color: var(--el-color-primary);
-  font-weight: 600;
+  color: var(--accent-terracotta);
+  font-weight: 700;
   margin-right: 6px;
 }
 .iv-score {
   font-size: 11px;
-  color: var(--el-color-warning);
+  color: var(--warn);
   font-weight: 600;
   margin-right: 6px;
 }
@@ -309,7 +314,7 @@ function msgLabel(m) {
 }
 .iv-live-tag {
   font-size: 11px;
-  color: var(--el-text-color-secondary, #909399);
+  color: var(--text-muted);
   margin-right: 6px;
 }
 .iv-caret {
@@ -336,12 +341,13 @@ function msgLabel(m) {
   word-break: break-word;
 }
 .summary-card {
-  background: #f0f9eb;
-  border: 1px solid #e1f3d8;
-  border-radius: 8px;
-  padding: 10px 12px;
+  background: var(--accent-sage-soft);
+  border: 1px solid var(--diff-after-border);
+  border-radius: 10px;
+  padding: 12px 14px;
   font-size: 13px;
-  line-height: 1.65;
+  line-height: 1.7;
+  color: var(--text-primary);
   margin-bottom: 12px;
 }
 .summary-head {
@@ -354,8 +360,8 @@ function msgLabel(m) {
   margin-top: 8px;
 }
 .answer-box {
-  border-top: 1px solid var(--border, #e5e6eb);
-  padding-top: 10px;
+  border-top: 1px solid var(--border-sand);
+  padding-top: 12px;
   margin-top: 4px;
 }
 .answer-actions {

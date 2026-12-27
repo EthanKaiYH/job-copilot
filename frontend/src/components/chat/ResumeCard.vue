@@ -102,8 +102,8 @@ async function onDownload() {
   color: var(--text-3);
 }
 .rc-flag {
-  color: #b45309;
-  background: #fef3c7;
+  color: var(--warn);
+  background: var(--warn-bg);
   border-radius: 4px;
   padding: 0 5px;
 }
@@ -130,12 +130,12 @@ async function onDownload() {
   cursor: default;
 }
 .rc-btn--primary {
-  background: var(--text-1);
-  border-color: var(--text-1);
-  color: var(--surface-1);
+  background: var(--accent-terracotta);
+  border-color: var(--accent-terracotta);
+  color: var(--accent-fg);
 }
 .rc-btn--primary:hover {
-  opacity: 0.88;
-  background: var(--text-1);
+  background: var(--accent-terracotta-hover);
+  border-color: var(--accent-terracotta-hover);
 }
 </style>

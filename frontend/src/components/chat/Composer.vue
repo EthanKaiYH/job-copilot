@@ -567,8 +567,8 @@ function onDocDrop(e) {
 
 <style scoped>
 .composer-shell.is-dragover {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(13, 13, 13, 0.08);
+  border-color: var(--accent-terracotta);
+  box-shadow: 0 0 0 3px rgba(217, 107, 67, 0.12);
 }
 .composer-drop-hint {
   position: absolute;
@@ -579,8 +579,8 @@ function onDocDrop(e) {
   justify-content: center;
   gap: 8px;
   border-radius: inherit;
-  background: rgba(255, 255, 255, 0.96);
-  color: var(--text-1);
+  background: rgba(255, 253, 250, 0.96);
+  color: var(--text-primary);
   font-size: 14px;
   /* 不参与命中测试：拖拽事件仍落在下面的元素上，进出子元素的计数才不会被它打乱 */
   pointer-events: none;

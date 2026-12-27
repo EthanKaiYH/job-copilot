@@ -25,6 +25,20 @@ from .project_rewrite_repository import ProjectRewrite, ProjectRewriteRepository
 from .generated_file_repository import GeneratedFile, GeneratedFileRepository
 from .llm_usage_repository import LlmUsage, LlmUsageRepository
 from .embedding_usage_repository import EmbeddingUsage, EmbeddingUsageRepository
+from .rcc_round_repository import RccRound, RccRoundRepository
+from .ict_round_repository import (
+    ACTIVE_ROUND_STATES,
+    IctRound,
+    IctRoundRepository,
+    ROUND_MODES,
+    ROUND_MODE_RETRY,
+    ROUND_MODE_SIMULATION,
+    ROUND_MODE_SINGLE,
+    ROUND_STATES,
+    ROUND_STATE_ANSWERING,
+    ROUND_STATE_COMPLETED,
+    ROUND_STATE_REVIEWING,
+)
 
 __all__ = [
     "Base",
@@ -70,4 +84,17 @@ __all__ = [
     "LlmUsageRepository",
     "EmbeddingUsage",
     "EmbeddingUsageRepository",
+    "RccRound",
+    "RccRoundRepository",
+    "IctRound",
+    "IctRoundRepository",
+    "ROUND_MODES",
+    "ROUND_MODE_SIMULATION",
+    "ROUND_MODE_SINGLE",
+    "ROUND_MODE_RETRY",
+    "ROUND_STATES",
+    "ROUND_STATE_ANSWERING",
+    "ROUND_STATE_REVIEWING",
+    "ROUND_STATE_COMPLETED",
+    "ACTIVE_ROUND_STATES",
 ]

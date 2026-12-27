@@ -20,6 +20,7 @@ flowchart LR
 
 ## Features
 
+- Open the workbench to practice clarifying requirements or tracing business logic. Download training artifacts from the conversation. Persist the writable training directories under `backend/data/` across upgrades, or set `RCC_DATA_ROOT` and `ICT_DATA_ROOT`.
 - Stream conversation events over SSE. The client renders answer chunks, handles generated file events and can receive citation verification after the answer finishes.
 - Run registered tools with per-request model calls, tool calls and cumulative token limits. The conversation service can accept steering messages at checkpoints and applies time limits on supported call paths.
 - Retrieve from conversation uploads and configured knowledge sources, deduplicate ranked candidates and apply reranking. The offline evaluation tools support retrieval and answer-quality experiments.
@@ -30,13 +31,13 @@ flowchart LR
 
 | 事实 | 值 | 代码来源 |
 |---|---|---|
-| 主模型默认（LLM_MODEL） | `qwen3.8-max` | `backend/app/core/config.py` `Settings.llm_model` |
+| 主模型默认（LLM_MODEL） | `qwen3.8-flash` | `backend/app/core/config.py` `Settings.llm_model` |
 | 小模型默认（LLM_SMALL_MODEL） | `qwen3.7-flash` | `backend/app/core/config.py` `Settings.llm_small_model` |
 | 多模态模型默认（MULTIMODAL_MODEL） | `qwen-vl-plus` | `backend/app/core/config.py` `Settings.multimodal_model` |
-| Agent 工具（9 个） | `WebSearchTool`、`WordDocumentTool`、`HtmlDocumentTool`、`JdParserTool`、`ResumeScoreTool`、`ProjectRewriteTool`、`MockInterviewTool`、`SkillTool`、`ResumeGenerateTool` | `backend/app/tools/__init__.py` `__all__`（注册见 `conversation_chat_service.py`） |
+| Agent 工具（11 个） | `WebSearchTool`、`WordDocumentTool`、`HtmlDocumentTool`、`JdParserTool`、`ResumeScoreTool`、`ProjectRewriteTool`、`MockInterviewTool`、`SkillTool`、`ResumeGenerateTool`、`RccTrainingTool`、`IctTrainingTool` | `backend/app/tools/__init__.py` `__all__`（注册见 `conversation_chat_service.py`） |
 | 聊天接口（非流式） | POST `/api/v1/conversation/chat` | `backend/app/main.py` 路由表 |
 | 聊天接口（SSE 流式） | POST `/api/v1/conversation/chat/stream` | `backend/app/main.py` 路由表 |
-| 路由总数 | 78 | `backend/app/main.py` 有效路由（展开 include_router） |
+| 路由总数 | 83 | `backend/app/main.py` 有效路由（展开 include_router） |
 | 会话文档索引目录 | `faiss_index_uploads/<conversation_id>` | `backend/app/services/document_index_service.py` |
 | 内置知识库索引目录 | `faiss_index_knowledge` | `backend/app/services/builtin_knowledge_service.py` |
 | 公共索引目录（已默认关闭） | `faiss_index` | `backend/app/services/document_index_service.py`（`public_index_enabled=False`） |

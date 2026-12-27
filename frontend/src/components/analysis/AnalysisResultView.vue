@@ -5,13 +5,13 @@ import { exportApi, notifyError } from '../../api'
 import { downloadMarkdown } from '../../utils/clipboard'
 import { useAnalysisStore } from '../../stores/analysis'
 import { useChatStore } from '../../stores/chat'
-import { useConversationStore } from '../../stores/conversation'
+import { useUiStore } from '../../stores/ui'
 
 // 主区 JD 分析视图：点击会话树的分析子节点后展示全量结果。
 // 数据源为 /job/analysis/detail，与 latest 同构（扁平结构），复用旧 JdPanel 的渲染逻辑。
 const analysis = useAnalysisStore()
 const chat = useChatStore()
-const conv = useConversationStore()
+const ui = useUiStore()
 const exporting = ref(false)
 
 const DIMENSION_LABELS = {
@@ -85,7 +85,7 @@ function onDeepAnalyze() {
     ? `用 job-match 判断这个岗位值不值得投。\n\nJD 原文：\n${jdText}`
     : '用 job-match 判断这个岗位值不值得投。'
   chat.presetComposer({ skill: 'job-match', text })
-  conv.backToConversation()
+  ui.goTab('rag')
 }
 </script>
 
@@ -100,7 +100,7 @@ function onDeepAnalyze() {
         <span class="head-actions">
           <el-button size="small" type="primary" plain @click="onDeepAnalyze">用 job-match 深入判断</el-button>
           <el-button size="small" :loading="exporting" @click="onExport">导出</el-button>
-          <el-button size="small" @click="conv.backToConversation()">返回会话</el-button>
+          <el-button size="small" @click="ui.goTab('rag')">返回会话</el-button>
         </span>
       </header>
 
@@ -179,7 +179,7 @@ function onDeepAnalyze() {
   font-size: 14px;
   font-weight: 600;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--border, #e5e6eb);
+  border-bottom: 1px solid var(--border);
   margin-bottom: 14px;
 }
 .head-actions {
@@ -189,7 +189,7 @@ function onDeepAnalyze() {
 .time-hint {
   font-weight: 400;
   font-size: 12px;
-  color: var(--text-secondary, #909399);
+  color: var(--text-secondary);
   margin-left: 8px;
 }
 .aview-body {
@@ -261,7 +261,7 @@ function onDeepAnalyze() {
   color: var(--el-text-color-regular);
 }
 .jd-source {
-  border-top: 1px dashed var(--border, #e5e6eb);
+  border-top: 1px dashed var(--border);
   padding-top: 10px;
 }
 .jd-source-title {

@@ -61,7 +61,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   background: var(--surface-1);
   border: 1px solid var(--line);
   border-radius: 16px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.14);
+  box-shadow: 0 12px 40px -8px rgba(42, 36, 33, 0.2);
   z-index: 60;
 }
 .plus-menu-line {

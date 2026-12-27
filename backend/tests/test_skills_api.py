@@ -39,7 +39,22 @@ def test_skills_endpoint_returns_only_selectable(client):
     body = client.get("/api/v1/skills").json()
     assert body["code"] in ("success", 200)
     names = {item["name"] for item in body["data"]["skills"]}
-    assert names == {"evidence-recap", "great-resume", "job-match", "project-guide"}
+    assert names == {
+        "evidence-recap",
+        "great-resume",
+        "interview-code-tracing",
+        "job-match",
+        "project-guide",
+        "requirement-clarification-coach",
+    }
+    by_name = {item["name"]: item for item in body["data"]["skills"]}
+    rcc = by_name["requirement-clarification-coach"]
+    assert rcc["title"] == "需求澄清教练（RCC）"
+    assert rcc["group"] == "技术面试训练"
+    assert rcc["summary"] == "练习模糊需求追问、复述冻结与证据复盘"
+    ict = by_name["interview-code-tracing"]
+    assert ict["title"] == "业务代码推演（ICT）"
+    assert ict["group"] == "技术面试训练"
     # 模块自有（interview/make-resume）与后端跑不了的（job-apply/contributor）、
     # 产出无处可放的（offer）都不出现
     for hidden in ("interview", "make-resume", "job-apply", "contributor", "offer"):
@@ -63,9 +78,10 @@ def test_chat_rejects_unknown_skill(client):
 
 
 def test_skill_error_accepts_hidden_skill(real_skills_root):
-    """interview/make-resume 只是不进面板，显式传参仍要放行。"""
+    """interview/make-resume 只是不进面板，显式传参仍要放行；ICT 技能同样放行。"""
     assert _skill_error("make-resume") is None
     assert _skill_error("interview") is None
+    assert _skill_error("interview-code-tracing") is None
     assert _skill_error("") is None
 
 
@@ -97,6 +113,26 @@ def test_apply_skill_make_resume_points_to_tool(service, real_skills_root):
     assert "resume_generate_tool" in out[1].content
     assert "# /make-resume" not in out[1].content
     assert len(out[1].content) < 300, "例外分支应该只有一句话"
+
+
+def test_apply_skill_rcc_injects_complete_guide_without_truncation(service, real_skills_root):
+    """RCC 必须绕过 14000 字符截断，完整注入主指南 + 产品适配规则。"""
+    from app.utils import skill_loader
+
+    messages = [SystemMessage(content="系统提示"), HumanMessage(content="开始 RCC")]
+    out = service._apply_skill(messages, "requirement-clarification-coach")
+    body = out[1].content
+    full_guide = skill_loader.load_skill("requirement-clarification-coach")
+    assert full_guide in body
+    assert "指南过长，已截断" not in body
+    assert "本次任务技能" in body and "RCC 需求澄清训练" in body
+    assert "rcc_training_tool" in body
+    assert "本产品未接入 IVC" in body
+    assert out[0].content == "系统提示" and out[2].content == "开始 RCC"
+
+
+def test_apply_skill_empty_unknown_for_rcc(service, real_skills_root):
+    assert service._apply_skill([SystemMessage("s"), HumanMessage("q")], "no-such") [0].content == "s"
 
 
 def test_apply_skill_is_noop_for_empty_or_broken_skill(service, real_skills_root):

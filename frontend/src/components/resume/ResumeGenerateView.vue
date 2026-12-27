@@ -5,12 +5,14 @@ import { notifyError } from '../../api'
 import { downloadGeneratedFile } from '../../api/generatedFiles'
 import { useResumeGenStore } from '../../stores/resumeGen'
 import { useConversationStore } from '../../stores/conversation'
+import { useUiStore } from '../../stores/ui'
 
 // 主区简历预览：左（上）是 A4 预览，顶部是操作栏与风险提示。
 // 预览用 iframe srcdoc 而不是 src 指向下载路由：/conversation/file/* 一律按
 // attachment 下发（防托管内容在本站域内被渲染），塞进 iframe 会变成下载。
 const gen = useResumeGenStore()
 const conv = useConversationStore()
+const ui = useUiStore()
 
 const frame = ref(null)
 const frameHeight = ref(1123)
@@ -229,7 +231,7 @@ async function onFillSubmit() {
         <el-button v-if="gen.hasResult" size="small" type="primary" @click="onPrint">
           打印 / 存为 PDF
         </el-button>
-        <el-button size="small" text @click="conv.backToConversation()">返回会话</el-button>
+        <el-button size="small" text @click="ui.goTab('rag')">返回会话</el-button>
       </span>
     </header>
 
@@ -281,7 +283,7 @@ async function onFillSubmit() {
       <div v-else class="empty">
         <p>还没有生成简历。</p>
         <p class="empty-hint">
-          从「发起任务 → 生成简历」开始；生成后会基于当前会话里的简历与 JD 分析产出 A4 简历。
+          从「简历优化 → AI 简历生成」开始；生成后会基于当前会话里的简历与 JD 分析产出 A4 简历。
         </p>
         <el-button
           class="empty-btn"
@@ -349,7 +351,7 @@ async function onFillSubmit() {
   align-items: center;
   gap: 12px;
   padding: 0 8px 10px;
-  border-bottom: 1px solid var(--border, #e5e6eb);
+  border-bottom: 1px solid var(--border-sand);
   font-size: 14px;
   font-weight: 600;
 }
@@ -359,7 +361,7 @@ async function onFillSubmit() {
 .time-hint {
   font-weight: 400;
   font-size: 12px;
-  color: var(--text-secondary, #909399);
+  color: var(--text-secondary);
   margin-left: 8px;
 }
 .version-chip {
@@ -368,8 +370,8 @@ async function onFillSubmit() {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--text-secondary, #6b7280);
-  background: var(--surface-active, #f0f1f4);
+  color: var(--text-secondary);
+  background: var(--bg-muted);
 }
 .head-actions {
   display: flex;
@@ -390,24 +392,24 @@ async function onFillSubmit() {
   line-height: 1.6;
 }
 .notice--warn {
-  background: #fef3c7;
-  border: 1px solid #fcd34d;
-  color: #92400e;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: #8A5A24;
 }
-/* 示例态用更重的橙色：它是"别投这份"的阻断提示，不是普通提醒 */
+/* 示例态用更重的陶土橘：它是"别投这份"的阻断提示，不是普通提醒 */
 .notice--sample {
-  background: #fff7ed;
-  border: 1px solid #fb923c;
-  border-left-width: 4px;
-  color: #7c2d12;
+  background: var(--diff-before-bg);
+  border: 1px solid var(--diff-before-border);
+  border-left: 4px solid var(--accent-terracotta);
+  color: #8A3E24;
 }
 .notice-actions {
   margin-top: 8px;
 }
 .notice--info {
-  background: #f1f5f9;
-  border: 1px solid #e2e8f0;
-  color: #334155;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-sand);
+  color: var(--text-secondary);
 }
 .notice-title {
   font-weight: 600;
@@ -423,11 +425,12 @@ async function onFillSubmit() {
   gap: 6px;
 }
 .tag {
-  background: #fff;
-  border: 1px solid #cbd5e1;
-  border-radius: 4px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-sand-strong);
+  border-radius: 6px;
   padding: 1px 6px;
   font-size: 12px;
+  color: var(--text-primary);
 }
 .fill-btn {
   margin-top: 10px;
@@ -446,14 +449,14 @@ async function onFillSubmit() {
   flex: none;
   width: 96px;
   font-size: 13px;
-  color: var(--text-secondary, #4b5563);
+  color: var(--text-secondary);
   text-align: right;
 }
 .fill-tip {
   margin: 12px 0 0;
   font-size: 12px;
   line-height: 1.6;
-  color: var(--text-secondary, #909399);
+  color: var(--text-secondary);
 }
 
 /* 照片行：缩略图 + 按钮，宽度跟着输入框对齐 */
@@ -470,17 +473,17 @@ async function onFillSubmit() {
   height: 40px;
   object-fit: cover;
   border-radius: 3px;
-  border: 1px solid var(--border-light, #e5e7eb);
+  border: 1px solid var(--border-sand);
 }
 
 .photo-input {
   display: none;
 }
 
-/* 白纸：预览区底色浅灰，纸张带投影，模拟真实打印观感 */
+/* 白纸：预览区底色用浅沙色，纸张带暖投影，模拟真实打印观感 */
 .paper {
-  background: #f5f6f8;
-  border-radius: 8px;
+  background: var(--bg-muted);
+  border-radius: 10px;
   padding: 16px;
   display: flex;
   justify-content: center;
@@ -490,18 +493,18 @@ async function onFillSubmit() {
   max-width: 794px;
   border: 0;
   background: #fff;
-  box-shadow: 0 2px 14px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--shadow-warm-md);
 }
 
 .empty {
   padding: 48px 16px;
   text-align: center;
-  color: var(--text-secondary, #6b7280);
+  color: var(--text-secondary);
   font-size: 14px;
 }
 .empty-hint {
   font-size: 13px;
-  color: var(--text-secondary, #9ca3af);
+  color: var(--text-muted);
   margin-top: 8px;
 }
 .empty-btn {

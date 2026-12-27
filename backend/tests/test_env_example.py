@@ -83,3 +83,20 @@ def test_production_example_keys_are_settings_or_whitelisted():
 def test_production_example_points_to_generated_list():
     text = (REPO_ROOT / "deploy" / ".env.production.example").read_text(encoding="utf-8")
     assert ".env.example" in text and "gen_env_example.py" in text
+
+
+def test_machine_derived_paths_are_not_baked_into_example():
+    """ICT-ACC-02：随仓库位置变化的路径字段（resources_root / ict_data_root）
+    在模板里必须留空，不能写死某台机器/某个检出路线的绝对路径。"""
+    from scripts.gen_env_example import MACHINE_DERIVED_FIELDS
+
+    assert {"resources_root", "ict_data_root"} <= set(MACHINE_DERIVED_FIELDS)
+    lines = TARGET.read_text(encoding="utf-8").splitlines()
+    assert "# RESOURCES_ROOT=" in lines
+    assert "# ICT_DATA_ROOT=" in lines
+    for line in lines:
+        if not line.startswith("#") or "=" not in line:
+            continue
+        value = line.split("=", 1)[1]
+        assert not re.match(r"^[A-Za-z]:[\\/]", value), f"模板含本机绝对路径：{line}"
+        assert str(REPO_ROOT) not in value, f"模板含仓库绝对路径：{line}"

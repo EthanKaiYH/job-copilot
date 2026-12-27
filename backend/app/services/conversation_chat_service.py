@@ -61,7 +61,17 @@ def build_agent_system_prompt() -> str:
         "- project_rewrite_tool：优化简历中的项目经历描述\n"
         "- mock_interview_tool：根据 JD 和简历生成面试题\n"
         "- load_skill：加载内置求职技能的完整操作指南\n"
+        "- rcc_training_tool：RCC 需求澄清训练的状态与文件工具（仅在 RCC 需求澄清训练时使用）\n"
+        "- ict_training_tool：业务代码推演（ICT）训练（开始二面模拟/单题练习/错题复练、记录首答、提示、交卷判题复盘与归档）\n"
         "用户如果需要分析 JD、评分简历、优化项目或模拟面试，请主动调用对应工具。\n\n"
+        "【业务代码推演（ICT）规则·必须执行】当用户显式选择 interview-code-tracing 技能、"
+        "要求开始二面模拟/单题练习/错题复练，或当前会话已有进行中的 ICT 轮次时：\n"
+        "① 所有出题、记录首答、提示、看答案、交卷、复练和状态查询都必须调用 ict_training_tool，"
+        "不得自己出题、判分，不得编造正确率或声称已归档；\n"
+        "② 发题只展示工具返回的公开题面、代码、选项与作答要求，复盘前不得透露标准答案、判题卡或提示，"
+        "不要调用 load_skill 读取 interview-code-tracing 的 references/question-bank.md；\n"
+        "③ 用户明确给出最终结论后才记为首答，不要替用户作答；草拟/改口等模糊情况先请用户确认；\n"
+        "④ 交卷后按工具返回的复盘展示结果、错因与复练建议；归档链接只能使用工具/接口真实返回的地址。\n\n"
         "【简历生成规则·必须执行】用户要求生成或重写简历时：\n"
         "① 必须先调用 resume_generate_tool。它按固定模板渲染、一次调用完成，"
         "比手写 HTML 快一个数量级，素材自动取自会话（上传的简历或用户口述）。\n"
@@ -82,8 +92,13 @@ def build_agent_system_prompt() -> str:
         "建议核对哪一两处即可。不要列文件名/格式/包含段落清单，不要用加粗小标题或分条罗列，"
         "不要复述文件里的正文内容。用户需要细节会自己问，或直接看文件。\n\n"
         "内置求职技能（ASu-skills）：当用户任务匹配以下技能场景时，"
-        "必须先调用 load_skill 加载该技能的完整指南，再严格按指南执行：\n"
+        "必须先调用 load_skill 加载该技能的完整指南，再严格按指南执行"
+        "（interview-code-tracing 例外：统一调用 ict_training_tool，不要 load_skill 加载它的主指南或题库）：\n"
         + skill_loader.catalog_prompt().replace("{", "{{").replace("}", "}}")
+        + "\n\n【RCC 需求澄清训练规则】用户选择 requirement-clarification-coach 或当前会话存在活跃 RCC "
+        "轮次时，所有训练动作（开始、对话消息、结束澄清、结束机制讲述、冻结交接、复盘、给 MVP、"
+        "恢复、状态）都必须调用 rcc_training_tool；不得用普通聊天伪造状态、评分或文件；训练中"
+        "不得泄露隐藏卡、数据路径、内部文件名、评分或遗漏提示，只转述工具返回的公开文本。"
     )
 
 from app.core.llm_factory import build_chat_llm
@@ -106,7 +121,8 @@ from app.services.context_compression_service import ContextCompressionService
 from app.services import context_compression_scheduler as compression_scheduler
 from app.services.context_verification_service import ContextVerificationService
 from app.core.config import settings
-from app.tools import WebSearchTool, WordDocumentTool, HtmlDocumentTool, JdParserTool, ResumeScoreTool, ProjectRewriteTool, MockInterviewTool, SkillTool, ResumeGenerateTool
+from app.tools import WebSearchTool, WordDocumentTool, HtmlDocumentTool, JdParserTool, ResumeScoreTool, ProjectRewriteTool, MockInterviewTool, SkillTool, ResumeGenerateTool, RccTrainingTool, IctTrainingTool
+from app.services import rcc_training_service
 from app.utils import ResourceUtils
 from app.utils import skill_loader
 
@@ -310,12 +326,36 @@ class ConversationChatService:
             logger.warning("技能 %s 加载失败，本次不注入: %s", skill, exc)
             return messages
 
-        if skill == "make-resume":
+        if skill == "interview-code-tracing":
+            # ICT：上游主指南里的"读题库 / 跑归档脚本"已由服务端 ict_training_tool 接管；
+            # 不再整篇注入 SKILL.md（避免模型绕过工具自行读判题卡或判分），只给最小操作指引。
+            body = (
+                "【本次任务技能】用户显式选择了技能 `interview-code-tracing`（业务代码推演（ICT））。\n"
+                "本技能的训练流程已由服务端 `ict_training_tool` 托管，不要重复调用 load_skill 加载 "
+                "interview-code-tracing，也不要读取它的 references/question-bank.md（含全部判题卡）。\n"
+                "用户说「开始二面模拟」「开始单题练习 / 练习第 T05 题」「按某方向出 N 题」「错题复练」"
+                "「查看 ICT 状态」「继续/恢复 ICT 轮次 <round_id>」时，调用 ict_training_tool 的 "
+                "start / retry / resume / status；用户提交答案、要提示、要直接看答案、交卷时，调用 "
+                "ict_training_tool 的 answer / hint / reveal / submit，不要自行判分。\n"
+                "发题只展示工具返回的 questions_markdown（公开题面、代码、选项与作答要求）；"
+                "复盘前禁止展示标准答案、判题卡或提示。复盘与归档结果只使用工具真实返回的内容，"
+                "归档失败时如实说明，不得声称已归档。\n"
+            )
+        elif skill == "make-resume":
             # 系统提示已规定简历要用 resume_generate_tool，注入全文只会和模板规则打架
             body = (
                 "【本次任务技能】用户选择了「制作简历文件」。"
                 "直接调用 resume_generate_tool 生成并落盘，不要调用 load_skill，"
                 "也不要把 HTML 源码贴进回答。"
+            )
+        elif skill == rcc_training_service.RCC_SKILL_NAME:
+            # RCC：完整注入主指南（不做 14000 字符截断）并按阶段加载参考文档
+            meta = skill_loader.skill_meta(skill)
+            body = (
+                f"【本次任务技能】用户显式选择了技能 `{skill}`（{meta['title']}）。\n"
+                "完整操作指南与产品适配规则已附在下方；不要再调用 load_skill 读取 SKILL.md，"
+                "需要阶段细则时用 load_skill 的 reference 参数读取 references/ 或 templates/。\n\n"
+                + rcc_training_service.build_rcc_skill_prompt(document)
             )
         else:
             if len(document) > self._MAX_SKILL_CHARS:
@@ -341,6 +381,52 @@ class ConversationChatService:
                     + document
                 )
         return [messages[0], SystemMessage(content=body), *messages[1:]]
+
+    def _apply_rcc_active_round(self, messages: list, conversation_id: str, skill: str) -> list:
+        """会话存在活跃/最近 RCC 轮次时，从数据库恢复状态并注入提示词。
+
+        不依赖前端每次重复传 skill；异常只告警，不影响普通聊天。
+        若请求显式选择了其他技能且 RCC 轮次已处于终态（awaiting_mvp / mvp_written），跳过注入避免提示词污染。
+        """
+        try:
+            info = rcc_training_service.get_recent_round_for_conversation(
+                conversation_id, current_owner_key()
+            )
+            if not info or info.get("state") == "sealed":
+                return messages
+            if (
+                skill
+                and skill != rcc_training_service.RCC_SKILL_NAME
+                and info.get("state") in ("awaiting_mvp", "mvp_written")
+            ):
+                return messages
+            include_guide = skill != rcc_training_service.RCC_SKILL_NAME
+            body = rcc_training_service.build_rcc_active_round_prompt(
+                info, include_skill_guide=include_guide
+            )
+            return [messages[0], SystemMessage(content=body), *messages[1:]]
+        except Exception as exc:  # noqa: BLE001 注入失败不能影响聊天
+            logger.warning("RCC 活跃轮次提示注入失败，跳过: %s", exc)
+            return messages
+
+    def _apply_active_ict(self, messages: list, conversation_id: str) -> list:
+        """当前会话存在活跃 ICT 轮次时注入提醒：不要求用户每条消息重新选择技能。
+
+        ICT 状态只存在数据库的 ict_rounds 表里；这里只读一条活跃轮次查询，
+        任何异常（例如单测里数据库不可用）都降级为不注入，不影响普通聊天。
+        """
+        if not conversation_id or not messages:
+            return messages
+        try:
+            from app.services.ict_training_service import IctTrainingService
+
+            hint = IctTrainingService().active_round_hint(conversation_id, current_owner_key())
+        except Exception:
+            logger.debug("读取活跃 ICT 轮次失败，本次不注入", exc_info=True)
+            return messages
+        if not hint:
+            return messages
+        return [messages[0], SystemMessage(content=hint), *messages[1:]]
 
     def _apply_profile(self, messages: list, conversation_id: str) -> list:
         """把会话求职档案注入系统提示之后（agent/rag 两路共用）。
@@ -426,7 +512,9 @@ class ConversationChatService:
                         "context": context,
                     }).to_messages()
                     prompt_messages = self._apply_skill(prompt_messages, skill, skill_option)
+                    prompt_messages = self._apply_rcc_active_round(prompt_messages, conversation_id, skill)
                     prompt_messages = self._apply_profile(prompt_messages, conversation_id)
+                    prompt_messages = self._apply_active_ict(prompt_messages, conversation_id)
 
                     if normalized_mode == "agent":
                         # 一次请求一个预算对象，传给 _invoke_agent 统一计数
@@ -463,7 +551,8 @@ class ConversationChatService:
 
             with span("db.save"):
                 sealed = run_service.finish_run(
-                    run_id, discard_pending=True, answer=answer, mode=normalized_mode
+                    run_id, discard_pending=True, answer=answer, mode=normalized_mode,
+                    assistant_meta={"files": files} if files else None,
                 )
             completed = True
             if sealed["status"] != "completed":
@@ -572,7 +661,9 @@ class ConversationChatService:
                     "context": context,
                 }).to_messages()
                 prompt_messages = self._apply_skill(prompt_messages, skill, skill_option)
+                prompt_messages = self._apply_rcc_active_round(prompt_messages, conversation_id, skill)
                 prompt_messages = self._apply_profile(prompt_messages, conversation_id)
+                prompt_messages = self._apply_active_ict(prompt_messages, conversation_id)
 
                 if normalized_mode == "agent":
                     messages = list(prompt_messages)
@@ -642,7 +733,8 @@ class ConversationChatService:
                             )
                             with span("db.save"):
                                 sealed = run_service.finish_run(
-                                    run_id, answer=candidate, mode=normalized_mode
+                                    run_id, answer=candidate, mode=normalized_mode,
+                                    assistant_meta={"files": files} if files else None,
                                 )
                         except AgentRunNotFound:
                             # 会话在生成期间被删了，任务行跟着消失：这一轮结果已无归属
@@ -694,12 +786,14 @@ class ConversationChatService:
                 with span("db.save"):
                     if run_service is None:
                         self.conversation_store_service.append_assistant(
-                            conversation_id, answer, normalized_mode
+                            conversation_id, answer, normalized_mode,
+                            {"files": files} if files else None,
                         )
                     else:
                         # 多模态没有工具轮，不能消费追加指令。
                         sealed = run_service.finish_run(
-                            run_id, discard_pending=True, answer=answer, mode=normalized_mode
+                            run_id, discard_pending=True, answer=answer, mode=normalized_mode,
+                            assistant_meta={"files": files} if files else None,
                         )
                         seal_status = sealed["status"]
                         completed = True
@@ -1052,9 +1146,9 @@ class ConversationChatService:
                 if failed:
                     warnings.append(f"工具 {name} 执行失败")
                 tool_outputs.append((name, content))
-                artifact = self._collect_artifact(content)
-                if artifact:
-                    files.append(artifact)
+                for artifact in self._collect_artifacts(content):
+                    if artifact.get("url") and all(a.get("url") != artifact["url"] for a in files):
+                        files.append(artifact)
                 # 回灌前截断：tool_outputs（收尾用）与 artifact 解析都保持原始内容
                 messages.append(
                     ToolMessage(tool_call_id=tool_call.get("id"), content=_clip_tool_result(content))
@@ -1115,7 +1209,7 @@ class ConversationChatService:
                 model=settings.multimodal_model,
                 temperature=0.7,
             )
-            self.tools = [WebSearchTool(), WordDocumentTool(), HtmlDocumentTool(), JdParserTool(), ResumeScoreTool(), ProjectRewriteTool(), MockInterviewTool(), SkillTool(), ResumeGenerateTool()]
+            self.tools = [WebSearchTool(), WordDocumentTool(), HtmlDocumentTool(), JdParserTool(), ResumeScoreTool(), ProjectRewriteTool(), MockInterviewTool(), SkillTool(), ResumeGenerateTool(), RccTrainingTool(), IctTrainingTool()]
             self.tool_dic = {tool.name: tool for tool in self.tools}
 
             self.qa_prompt = ChatPromptTemplate.from_messages([
@@ -1154,6 +1248,45 @@ class ConversationChatService:
             "size": artifact.get("size", 0),
             "format": artifact.get("format", "html"),
         }
+
+    @classmethod
+    def _collect_artifacts(cls, content: Any) -> list[dict]:
+        """汇总工具本轮可交付的下载文件：html_document_tool 单产物 + RCC 公开产物。
+
+        RCC 工具返回的是 `round_id` + 已核实在磁盘存在的 `artifacts` 文件名列表，
+        文件经 `/api/v1/training/rcc/rounds/{round_id}/artifacts/{name}`（带归属与
+        白名单校验）下载。若只认 `artifact` 单对象，RCC 明明落了盘，`files` 仍为空，
+        会被 `_guard_fake_artifact_claim` 误追加「没有生成任何可下载的文件」。
+        """
+        items: list[dict] = []
+        single = cls._collect_artifact(content)
+        if single:
+            items.append(single)
+        if isinstance(content, str) and '"artifacts"' in content and '"round_id"' in content:
+            try:
+                payload = json.loads(content)
+            except (ValueError, TypeError):
+                payload = None
+            if (
+                isinstance(payload, dict)
+                and payload.get("ok") is True
+                and isinstance(payload.get("round_id"), str)
+                and re.fullmatch(r"rcc_[A-Za-z0-9_-]{1,60}", payload["round_id"])
+                and isinstance(payload.get("artifacts"), list)
+            ):
+                allowed = set(rcc_training_service.ALL_ARTIFACT_NAMES)
+                round_id = payload["round_id"]
+                for name in payload["artifacts"]:
+                    if not isinstance(name, str) or name not in allowed:
+                        continue
+                    ext = name.rsplit(".", 1)[-1] if "." in name else "md"
+                    items.append({
+                        "name": name,
+                        "url": f"/api/v1/training/rcc/rounds/{round_id}/artifacts/{name}",
+                        "size": 0,
+                        "format": ext,
+                    })
+        return items
 
     def _invoke_agent(
         self, messages: list, query: str = "", budget: AgentBudget | None = None
@@ -1222,9 +1355,9 @@ class ConversationChatService:
                 if failed:
                     warnings.append(f"工具 {tool_call.get('name')} 执行失败")
                 tool_outputs.append((tool_call.get("name") or "", content))
-                artifact = self._collect_artifact(content)
-                if artifact:
-                    files.append(artifact)
+                for artifact in self._collect_artifacts(content):
+                    if artifact.get("url") and all(a.get("url") != artifact["url"] for a in files):
+                        files.append(artifact)
                 # 回灌前截断：tool_outputs（收尾用）与 artifact 解析都保持原始内容
                 messages.append(
                     ToolMessage(tool_call_id=tool_call.get("id"), content=_clip_tool_result(content))

@@ -44,6 +44,16 @@ const PATHS = {
   refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1"/><path d="M20.5 4v5h-5"/>',
   warning: '<path d="M12 3.8L21 19.5H3Z"/><path d="M12 9.5v4.2"/><circle cx="12" cy="16.6" r="0.9"/>',
   pin: '<path d="M8.8 4.2h6.4a1 1 0 0 1 1 1.1l-.5 4 2.7 2.7a.55.55 0 0 1-.4.95H6a.55.55 0 0 1-.4-.95l2.7-2.7-.5-4a1 1 0 0 1 1-1.1Z"/><path d="M12 12.9v7.3"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"/>',
+  arrowRight: '<path d="M4 12h15"/><path d="M13 6l6 6-6 6"/>',
+  docSearch:
+    '<path d="M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4.5"/><path d="M13.5 3l5 5v3"/><path d="M13.5 3v5h5"/><circle cx="16.5" cy="16.5" r="3"/><path d="M21 21l-2.3-2.3"/>',
+  docPen:
+    '<path d="M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5"/><path d="M13.5 3l5 5v3"/><path d="M13.5 3v5h5"/><path d="M17.2 13.4a1.9 1.9 0 0 1 2.7 2.7L14.6 21.4l-3.3.7.7-3.3Z"/>',
+  chat: '<path d="M4 5.5h16A1.5 1.5 0 0 1 21.5 7v8a1.5 1.5 0 0 1-1.5 1.5H9L4.5 20v-3.5H4A1.5 1.5 0 0 1 2.5 15V7A1.5 1.5 0 0 1 4 5.5Z"/><circle cx="8" cy="11" r=".7"/><circle cx="12" cy="11" r=".7"/><circle cx="16" cy="11" r=".7"/>',
+  archive:
+    '<rect x="3" y="4" width="18" height="4.5" rx="1.2"/><path d="M5 8.5v10A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-10"/><path d="M10 12.5h4"/>',
+  code: '<path d="M8.5 8L4 12l4.5 4"/><path d="M15.5 8L20 12l-4.5 4"/><path d="M13.5 5.5l-3 13"/>',
 }
 </script>
 

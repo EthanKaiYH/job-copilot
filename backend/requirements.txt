@@ -25,6 +25,10 @@ PyJWT==2.15.0
 SQLAlchemy==2.0.41
 PyMySQL==1.1.1
 
+# RCC 上游校验脚本（scripts/validate_handoff.py / validate_round.py 直接 import yaml）
+# 已在 Python 3.12.7 + requirements-dev 环境用上游 evals/test_v13.py 验证
+PyYAML==6.0.5
+
 # LLM / RAG
 langchain==0.3.30
 langchain-community==0.3.27

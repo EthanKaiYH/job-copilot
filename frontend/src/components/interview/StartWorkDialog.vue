@@ -15,8 +15,8 @@ import StartGenerateForm from '../resume/StartGenerateForm.vue'
 // 改成同色系分段控件（浅灰底 + 白色激活块），边框更轻、点击区域更大。
 const TABS = [
   { name: 'interview', label: '模拟面试', icon: 'target' },
-  { name: 'analysis', label: 'JD 分析', icon: 'chart' },
-  { name: 'rewrite', label: '项目优化', icon: 'pen' },
+  { name: 'analysis', label: 'JD 解析', icon: 'chart' },
+  { name: 'rewrite', label: '简历优化', icon: 'pen' },
   { name: 'resume', label: '生成简历', icon: 'file' },
 ]
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "业务代码推演教练"
+  short_description: "从业务场景出发练习 Python 与 SQL 的结果推演、二面模拟和错题复练"
+  default_prompt: "用 $interview-code-tracing 一次出 5 道跨行业的业务读码题，答完一起复盘。"

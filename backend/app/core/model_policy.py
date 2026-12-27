@@ -1,19 +1,16 @@
 """角色模型白名单。
 
-产品约定（2026-10-18，2026-10-22 换模型，2026-11-18 接入腾讯 TokenHub，
-2026-11-29 接入 AutoClaw 本地 ollama 车道，2026-11-30 接入中国电信天翼）：
+产品约定（2026-10-18，2026-10-22 换模型，2026-11-30 接入中国电信天翼，
+2026-12-22 精简可选清单）：
 - 普通用户（未登录/登录态无效一律视为普通用户）默认 qwen3.8-flash，
-  可换 qwen3.8-omni-flash / qwen-plus / xing4.1-preview；
+  可换 qwen3.8-omni-flash / qwen3.7-flash / xing4.1-preview；
 - 管理员可选 settings.llm_selectable_models（百炼）+
-  settings.tencent_tokenhub_models（腾讯 TokenHub）+
-  settings.autoclaw_ollama_models / settings.autoclaw_llamacpp_models
-  （本机 AutoClaw 两台桥）+ settings.teleai_models（天翼）的全部模型，
+  settings.teleai_models（天翼）的全部模型，
   默认取 settings.llm_model。
 
-腾讯与 AutoClaw 的模型**只对管理员开放**：普通用户清单是这里硬编码的常量，
-与 provider 清单完全解耦，所以即使以后往这几份清单里加模型也不会漏给访客。
-AutoClaw 尤其不能漏——它指向开发机 127.0.0.1:18880 / 18879 的本地桥，公网
-实例上根本没有这两台桥，普通用户选了必然连不上。
+2026-12-22 起：偏贵的 qwen3.8-max / qwen3.8-2.4t-a95b / kimi-k3 / qwen-plus
+已从可选清单删除；腾讯 TokenHub 与 AutoClaw 本地桥的模型清单已清空。
+settings 里的对应清单仍保留（默认空），以后若要重新启用，只需显式填回清单。
 
 天翼（xing4.1-preview）是**唯一对普通用户开放的非百炼模型**（2026-11-30 用户
 明确要求）：它公网可达、不吃百炼额度，1M 上下文对长文档问答也更宽裕。它被
@@ -41,8 +38,6 @@ USER_SELECTABLE_MODELS: list[str] = [
     "qwen3.8-flash",
     "qwen3.8-omni-flash",
     "qwen3.7-flash",
-    "qwen3.8-2.4t-a95b",
-    "qwen-plus",
     # 2026-11-30：中国电信天翼，第一条对普通用户开放的非百炼通道
     # （名字与 config.TELEAI_MODELS 必须一致；改那边记得同步这里）。
     "xing4.1-preview",
@@ -53,8 +48,8 @@ USER_DEFAULT_MODEL = "qwen3.8-flash"
 def allowed_models(role: str) -> list[str]:
     """当前角色可选的模型清单（返回副本，避免调用方改坏全局状态）。"""
     if role == ROLE_ADMIN:
-        # 三条 provider 通道合并展示：前端选择器不区分来源，模型名本身不重名。
-        # 去重是防御性的——将来若把同一个模型同时写进两份清单，也不会出现重复项。
+        # 各 provider 清单合并展示：前端选择器不区分来源，模型名本身不重名。
+        # 腾讯 / AutoClaw 的清单默认已为空，这里保留合并逻辑，显式填回即可重新开放。
         admin_models = list(settings.llm_selectable_models)
         admin_models += [
             m for m in settings.tencent_tokenhub_models if m not in admin_models

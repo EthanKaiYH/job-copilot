@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { resumeApi, notifyError } from '../api'
 import { useConversationStore } from './conversation'
+import { useAnalysisStore } from './analysis'
 
 // 项目优化历史（2026-10-13 迁移到会话记录后新增：后端已落库 project_rewrites）
 export const useRewriteStore = defineStore('rewrite', {
@@ -36,6 +37,9 @@ export const useRewriteStore = defineStore('rewrite', {
       conv.selectNode('rewrite', cid, node.rewrite_id)
       const res = await resumeApi.rewriteDetail(node.rewrite_id)
       this.current = res.data
+      // 主区 RewriteResultView 读的是 analysis.rewrite：回看历史记录时同步一份，
+      // 否则从会话树点进来只能看到空态
+      useAnalysisStore().rewrite = res.data
     },
     async remove(cid, rewriteId) {
       await resumeApi.removeRewrite(rewriteId)

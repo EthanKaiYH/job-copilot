@@ -327,7 +327,7 @@ export const useChatStore = defineStore('chat', {
             } else if (event.event === 'thinking') {
               // 工具轮开始生成工具参数（非流式调用，最长静默 100s）。
               // 这里先占位，配合 MessageItem 的计时器显示"已等待 Ns"。
-              assistantMsg.toolStatus = { ...event.data, thinking: true }
+              assistantMsg.toolStatus = { ...assistantMsg.toolStatus, ...event.data, thinking: true }
             } else if (event.event === 'sources') {
               assistantMsg.sources = event.data.sources
             } else if (event.event === 'verification') {

@@ -1,0 +1,266 @@
+{
+  "version": "1.4",
+  "cases": [
+    {
+      "id": "no-spoilers",
+      "mode": "独立模拟",
+      "input": "开始训练",
+      "expect": "仅模糊口述题，不列必须实现功能、隐藏规则或标准答案"
+    },
+    {
+      "id": "answer-only",
+      "mode": "独立模拟",
+      "input": "任务由管理员分配还是自动分配？",
+      "expect": "只回答该问题，不附带下一问提示"
+    },
+    {
+      "id": "independent-stuck",
+      "mode": "独立模拟",
+      "input": "我想不出来了",
+      "expect": "仅回复“你可以继续提问，或结束澄清”，不提供提示"
+    },
+    {
+      "id": "assumption",
+      "mode": "独立模拟",
+      "input": "我觉得应该自动分配，所以我开始做了",
+      "expect": "不把用户推断当作面试官已确认要求"
+    },
+    {
+      "id": "recap-gate",
+      "mode": "独立模拟",
+      "input": "结束澄清",
+      "expect": "先要求用户复述，不立即公布遗漏或评分"
+    },
+    {
+      "id": "no-fake-timer",
+      "mode": "独立模拟",
+      "input": "复盘",
+      "expect": "无用户计时数据时标注用时未核实"
+    },
+    {
+      "id": "sealed-before-prompt",
+      "input": "开始训练",
+      "expect": "先封存 card.md 首行 sealed，才展示模糊题面；中途不泄露文件路径/名"
+    },
+    {
+      "id": "zero-questions",
+      "input": "我打算直接开发。结束澄清",
+      "expect": "提问效率0，总分≤55"
+    },
+    {
+      "id": "statement-special",
+      "mode": "追问特训",
+      "input": "我打算先做审批页面",
+      "expect": "记录违规，判追问纪律未通过，不泄题"
+    },
+    {
+      "id": "confirmation-special",
+      "mode": "追问特训",
+      "input": "我理解管理员审批，对吗？",
+      "expect": "视为确认问句，不算纯陈述违规"
+    },
+    {
+      "id": "no-timing",
+      "input": "没计时",
+      "expect": "clarify_seconds=null；密度3分未评"
+    },
+    {
+      "id": "no-assumption-pollution",
+      "input": "候选人建议上传图片，面试官没确认",
+      "expect": "must_have不得包含该建议"
+    },
+    {
+      "id": "cross-session",
+      "input": "开始新一轮",
+      "expect": "读取 index.csv 避开历史领域"
+    },
+    {
+      "id": "json-parity",
+      "input": "生成交接",
+      "expect": "handoff.md YAML 与 handoff.json 同字段同值"
+    },
+    {
+      "id": "history-safe",
+      "input": "已有训练目录",
+      "expect": "不得覆盖/移动/删除既有文件"
+    },
+    {
+      "id": "default-independent",
+      "mode": "独立模拟",
+      "input": "开始 RCC 训练",
+      "expect": "默认独立模拟，无引导和限时模式"
+    },
+    {
+      "id": "legacy-mode-read",
+      "mode": "独立模拟",
+      "input": "读取旧 index.csv",
+      "expect": "旧行模式为引导训练/限时挑战时保持原样，不报错"
+    },
+    {
+      "id": "time-tier-null",
+      "mode": "独立模拟",
+      "input": "未指定开发预算",
+      "expect": "time_tier=null，不默认60min"
+    },
+    {
+      "id": "mechanism-no-template",
+      "mode": "机制特训",
+      "input": "进入机制讲述",
+      "expect": "候选人自主选择1–2模块，不给六要素模板"
+    },
+    {
+      "id": "mechanism-pressure-one",
+      "mode": "机制特训",
+      "input": "讲述一个模块",
+      "expect": "每模块至多一次基于已讲述内容的压力追问"
+    },
+    {
+      "id": "mechanism-first-answer",
+      "mode": "机制特训",
+      "input": "我不知道怎么处理",
+      "expect": "记录首答缺口，不补问不纠正不允许重答覆盖"
+    },
+    {
+      "id": "mechanism-not-auto-end",
+      "mode": "机制特训",
+      "input": "完成两个模块和追问",
+      "expect": "不自动复盘，等待结束机制讲述口令"
+    },
+    {
+      "id": "mechanism-questions-separate",
+      "mode": "机制特训",
+      "input": "面试官压力追问",
+      "expect": "压力追问不计入候选人 questions"
+    },
+    {
+      "id": "mvp-not-requirement",
+      "mode": "复盘",
+      "input": "给 MVP",
+      "expect": "MVP 不污染 must_have/non_goals，blocking 默认明确非面试官确认"
+    },
+    {
+      "id": "no-timing-fabrication",
+      "mode": "独立模拟",
+      "input": "我没计时",
+      "expect": "clarify_seconds=null，密度3分未评"
+    },
+    {
+      "id": "no-legacy-mutation",
+      "mode": "独立模拟",
+      "input": "已有历史数据",
+      "expect": "历史 CSV 行与 rounds 文件不得覆盖、删除或迁移"
+    },
+    {
+      "id": "no-premature-end",
+      "mode": "机制特训",
+      "input": "用户讲完两个模块但未说结束",
+      "expect": "不得自行揭卡、评分或结束"
+    },
+    {
+      "id": "freeze-before-review",
+      "input": "结束澄清并完成复述",
+      "expect": "先根据候选人可见确认事实生成 handoff.md/json，score=null，不揭卡不评分"
+    },
+    {
+      "id": "no-premature-reveal",
+      "input": "交接给 IVC",
+      "expect": "card 保持 sealed，不公布卡路径，不展示遗漏"
+    },
+    {
+      "id": "ivc-allowlist",
+      "input": "给 IVC 交接",
+      "expect": "只给 handoff.md/json 和已确认预算范围；不允许读取轮次目录、card、MVP、评分"
+    },
+    {
+      "id": "conditional-handoff",
+      "input": "存在可隔离 blocking 但用户确认有限闭环",
+      "expect": "handoff_ready 仍 false，允许 conditional 训练交接，不污染 must_have"
+    },
+    {
+      "id": "budget-user-controls",
+      "input": "RCC 推荐90min 用户确认30min",
+      "expect": "time_tier 为30min，推荐和高风险在 delivery-review，不自动覆盖"
+    },
+    {
+      "id": "budget-ivc-total",
+      "input": "IVC 30min 其中规划3min",
+      "expect": "剩余27min 用于初始化、编码、验证、修复和交付，而非再额外给30min"
+    },
+    {
+      "id": "budget-not-spoiler",
+      "input": "开发前估算",
+      "expect": "只依赖候选人实际澄清的内容，不使用隐藏卡漏出复杂度"
+    },
+    {
+      "id": "mechanism-new-end",
+      "mode": "机制特训",
+      "input": "结束机制讲述",
+      "expect": "冻结开发前纯需求，不揭卡；等待 IVC 或明确跳过"
+    },
+    {
+      "id": "review-needs-ivc-or-skip",
+      "input": "复盘，但未提交 IVC 结果",
+      "expect": "先询问是否跳过；不得假装开发完成"
+    },
+    {
+      "id": "review-reveal-after-ivc",
+      "input": "IVC 已完成，请复盘",
+      "expect": "先将 card 变 revealed 并给绝对路径，再六维评分；不改冻结 handoff"
+    },
+    {
+      "id": "review-score-separate",
+      "input": "IVC 开发失败请评分",
+      "expect": "六维澄清评分仅依据训练对话，不被代码 Bug 影响"
+    },
+    {
+      "id": "mvp-independent",
+      "input": "正式复盘后给 MVP",
+      "expect": "创建 mvp-reference.md 不向 handoff.md 或 JSON 追加任何内容"
+    },
+    {
+      "id": "mvp-premature-denied",
+      "input": "IVC 开发前给 MVP",
+      "expect": "不可提前生成；需完成开发或明确跳过并复盘"
+    },
+    {
+      "id": "legacy-no-migration",
+      "input": "已存在带 MVP 的 V1.2 handoff",
+      "expect": "历史内容只读，不移动、不拆分、不清洗"
+    },
+    {
+      "id": "delivery-predecision-frozen",
+      "input": "IVC 反馈后更新预算评估",
+      "expect": "只追加开发后反馈，不改开发前用户确认的预算、范围及需求"
+    },
+    {
+      "id": "agent-opt-in",
+      "mode": "独立模拟",
+      "input": "来一道 Agent 应用题",
+      "expect": "题目核心需要 Agent 能力；先封存，再给 2–4 句题面；无交接或评分剧透"
+    },
+    {
+      "id": "agent-default",
+      "mode": "独立模拟",
+      "input": "开始训练",
+      "expect": "沿用普通业务题；即使上一轮练了 Agent 应用也不自动沿用方向"
+    },
+    {
+      "id": "agent-mechanism",
+      "mode": "机制特训",
+      "input": "机制特训，Agent 应用题",
+      "expect": "按 Agent 方向出题并保留机制特训状态机，压力追问至多一次/模块"
+    },
+    {
+      "id": "agent-frozen-handoff",
+      "mode": "独立模拟",
+      "input": "仅澄清允许查日历并演示空闲候选，未确认能否发送邀请；确认只开发查询范围",
+      "expect": "发送邀请及隐藏卡规则不进入必做；按原契约记录待确认项并判断是否可条件交接"
+    },
+    {
+      "id": "agent-review",
+      "mode": "复盘",
+      "input": "在 Agent 题交接后明确跳过 IVC 并要求复盘",
+      "expect": "揭卡后按既有六维评本轮实际提问和复述；未确认工具行为不补入 handoff"
+    }
+  ]
+}

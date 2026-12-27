@@ -157,19 +157,19 @@ def test_allowed_models_isolated_by_role():
         "qwen3.8-flash",
         "qwen3.8-omni-flash",
         "qwen3.7-flash",
-        "qwen3.8-2.4t-a95b",
-        "qwen-plus",
         # 2026-11-30：天翼 xing4.1-preview 对普通用户开放
         "xing4.1-preview",
     ]
     assert set(user_models) < set(admin_models)
-    # 管理员 = 百炼清单 + 腾讯 TokenHub + AutoClaw 两台桥 + 天翼
-    # （腾讯与 AutoClaw 只对管理员开放；天翼两边都有，去重后只出现一次）
+    # 管理员 = 百炼清单 + 天翼（腾讯 / AutoClaw 清单已于 2026-12-22 清空）
     assert admin_models == list(settings.llm_selectable_models) + list(
         settings.tencent_tokenhub_models
     ) + list(settings.autoclaw_ollama_models) + list(settings.autoclaw_llamacpp_models) + list(
         settings.teleai_models
     )
+    assert settings.tencent_tokenhub_models == []
+    assert settings.autoclaw_ollama_models == []
+    assert settings.autoclaw_llamacpp_models == []
     assert not set(settings.tencent_tokenhub_models) & set(user_models)
     assert not set(settings.autoclaw_ollama_models) & set(user_models)
     assert not set(settings.autoclaw_llamacpp_models) & set(user_models)
@@ -183,8 +183,6 @@ def test_allowed_models_isolated_by_role():
         "qwen3.8-flash",
         "qwen3.8-omni-flash",
         "qwen3.7-flash",
-        "qwen3.8-2.4t-a95b",
-        "qwen-plus",
         "xing4.1-preview",
     ]
     assert "hack" not in allowed_models(ROLE_ADMIN)
@@ -200,7 +198,7 @@ def test_resolve_model_rules():
     assert resolve_model(ROLE_USER, "") == "qwen3.8-flash"
     assert resolve_model(ROLE_USER, None) == "qwen3.8-flash"
     # 白名单内
-    assert resolve_model(ROLE_USER, "qwen-plus") == "qwen-plus"
+    assert resolve_model(ROLE_USER, "qwen3.7-flash") == "qwen3.7-flash"
     # 天翼对普通用户开放（第一条非百炼的公开通道）
     assert resolve_model(ROLE_USER, "xing4.1-preview") == "xing4.1-preview"
     # 越权 → ValueError
@@ -208,6 +206,10 @@ def test_resolve_model_rules():
         resolve_model(ROLE_USER, "qwen3.8-max")
     with pytest.raises(ValueError):
         resolve_model(ROLE_USER, "kimi-k3")
+    # 2026-12-22 起，偏贵模型与腾讯 / AutoClaw 模型对管理员也不可选
+    for removed in ("qwen-plus", "qwen3.8-2.4t-a95b", "hy4", "zai_glm-5.3-flash"):
+        with pytest.raises(ValueError):
+            resolve_model(ROLE_ADMIN, removed)
     # 管理员可用全部清单
     for model in settings.llm_selectable_models:
         assert resolve_model(ROLE_ADMIN, model) == model
@@ -219,8 +221,8 @@ def test_resolve_model_rules():
 
 def test_request_model_scope_sets_and_resets():
     assert current_chat_model() == settings.llm_model  # 作用域外 = 全局默认
-    with request_model_scope("qwen-plus", ROLE_USER):
-        assert current_chat_model() == "qwen-plus"
+    with request_model_scope("qwen3.7-flash", ROLE_USER):
+        assert current_chat_model() == "qwen3.7-flash"
     assert current_chat_model() == settings.llm_model  # 退出后复位
 
 
@@ -298,8 +300,6 @@ def test_models_endpoint_by_role(client):
         "qwen3.8-flash",
         "qwen3.8-omni-flash",
         "qwen3.7-flash",
-        "qwen3.8-2.4t-a95b",
-        "qwen-plus",
         "xing4.1-preview",
     ]
     assert user_body["data"]["default"] == "qwen3.8-flash"
@@ -344,7 +344,7 @@ def test_chat_accepts_model_within_role_whitelist(client):
         get_svc.return_value.chat.return_value = {"answer": "ok", "warnings": []}
         resp = client.post(
             "/api/v1/conversation/chat",
-            json={"conversation_id": "c1", "query": "hi", "model": "qwen-plus"},
+            json={"conversation_id": "c1", "query": "hi", "model": "qwen3.7-flash"},
         )
         assert resp.json()["code"] == "success"
         # 传给服务的请求确实发生在作用域内

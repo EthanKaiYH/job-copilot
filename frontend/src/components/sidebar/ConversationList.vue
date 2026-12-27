@@ -8,6 +8,7 @@ import { useInterviewStore } from '../../stores/interview'
 import { useAnalysisStore } from '../../stores/analysis'
 import { useRewriteStore } from '../../stores/rewrite'
 import { useResumeGenStore } from '../../stores/resumeGen'
+import { useUiStore } from '../../stores/ui'
 import AppIcon from '../shell/AppIcon.vue'
 
 const store = useConversationStore()
@@ -16,6 +17,7 @@ const interview = useInterviewStore()
 const analysis = useAnalysisStore()
 const rewrite = useRewriteStore()
 const resumeGen = useResumeGenStore()
+const ui = useUiStore()
 const menu = reactive({ visible: false, x: 0, y: 0, cid: '' })
 
 // 分组展开状态持久化：{cid: {iv, an, rw}}
@@ -114,36 +116,54 @@ watch(
 )
 
 async function onSelect(c) {
-  if (c.conversation_id === store.currentId && store.activeType === 'conversation') return
+  if (c.conversation_id === store.currentId && store.activeType === 'conversation') {
+    ui.closeContextIfNarrow()
+    ui.setTab('rag')
+    return
+  }
   try {
     await store.select(c.conversation_id)
+    ui.closeContextIfNarrow()
+    ui.setTab('rag')
   } catch (err) {
     notifyError(err)
   }
 }
 
 async function onOpenInterview(c, node) {
-  if (store.activeType === 'interview' && store.activeNodeId === node.session_id) return
+  if (store.activeType === 'interview' && store.activeNodeId === node.session_id) {
+    ui.closeContextIfNarrow()
+    return
+  }
   try {
     await interview.openNode(c.conversation_id, node)
+    ui.closeContextIfNarrow()
   } catch (err) {
     notifyError(err)
   }
 }
 
 async function onOpenAnalysis(c, node) {
-  if (store.activeType === 'analysis' && store.activeNodeId === node.id) return
+  if (store.activeType === 'analysis' && store.activeNodeId === node.id) {
+    ui.closeContextIfNarrow()
+    return
+  }
   try {
     await analysis.openNode(c.conversation_id, node)
+    ui.closeContextIfNarrow()
   } catch (err) {
     notifyError(err)
   }
 }
 
 async function onOpenRewrite(c, node) {
-  if (store.activeType === 'rewrite' && store.activeNodeId === node.rewrite_id) return
+  if (store.activeType === 'rewrite' && store.activeNodeId === node.rewrite_id) {
+    ui.closeContextIfNarrow()
+    return
+  }
   try {
     await rewrite.openNode(c.conversation_id, node)
+    ui.closeContextIfNarrow()
   } catch (err) {
     notifyError(err)
   }
@@ -152,8 +172,12 @@ async function onOpenRewrite(c, node) {
 // 简历不再走 openNode 那种"先灌 store 再切视图"的路子：
 // 预览由 activeNodeId 驱动，主区自己按 id 拉详情（刷新后也能复原）。
 function onOpenResume(c, node) {
-  if (store.activeType === 'resume' && store.activeNodeId === node.generation_id) return
+  if (store.activeType === 'resume' && store.activeNodeId === node.generation_id) {
+    ui.closeContextIfNarrow()
+    return
+  }
   store.selectNode('resume', c.conversation_id, node.generation_id)
+    ui.closeContextIfNarrow()
 }
 
 async function confirmDelete(title, message) {

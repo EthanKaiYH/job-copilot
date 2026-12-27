@@ -4,10 +4,13 @@ export function generatedFilePath(href) {
   if (!href) return ''
   try {
     const url = new URL(href, window.location.origin)
-    if (
-      url.origin === window.location.origin &&
+    const isGeneratedDoc =
       /^\/api\/v1\/conversation\/file\/[A-Za-z0-9_.-]+$/.test(url.pathname)
-    ) {
+    const isRccArtifact =
+      /^\/api\/v1\/training\/rcc\/rounds\/[A-Za-z0-9_-]{1,64}\/artifacts\/[A-Za-z0-9][A-Za-z0-9_-]*\.(?:md|json)$/.test(
+        url.pathname
+      )
+    if (url.origin === window.location.origin && (isGeneratedDoc || isRccArtifact)) {
       return url.pathname
     }
   } catch {

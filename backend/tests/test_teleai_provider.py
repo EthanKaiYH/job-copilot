@@ -42,6 +42,8 @@ def _keys(monkeypatch):
     monkeypatch.setattr(settings, "teleai_api_key", "sk-test-teleai", raising=False)
     monkeypatch.setattr(settings, "dashscope_api_key", "sk-test-dashscope", raising=False)
     monkeypatch.setattr(settings, "tencent_tokenhub_api_key", "sk-test-tencent", raising=False)
+    # 腾讯清单生产默认已清空；provider 分流断言需要一个已知的腾讯模型名
+    monkeypatch.setattr(settings, "tencent_tokenhub_models", ["hy4"], raising=False)
 
 
 # ---------------------------------------------------------------------------

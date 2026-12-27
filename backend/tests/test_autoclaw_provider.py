@@ -44,6 +44,29 @@ def _keys(monkeypatch):
     monkeypatch.setattr(settings, "tencent_tokenhub_api_key", "sk-test-tencent", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _restore_model_lists(monkeypatch):
+    """生产清单已清空（2026-12-22）；这里显式填回以验证通道代码本身仍可用。"""
+    base = [
+        "zai_glm-5.3-flash",
+        "zai_glm-x-preview",
+        "zai_glm-5.3-flashx-legal",
+        "zaicoding_glm-5.3",
+        "zai_auto",
+        "zai_auto-fast",
+    ]
+    monkeypatch.setattr(settings, "autoclaw_ollama_models", base, raising=False)
+    monkeypatch.setattr(
+        settings,
+        "autoclaw_llamacpp_models",
+        [f"{AUTOCLAW_LLAMACPP_PREFIX}{m}" for m in base],
+        raising=False,
+    )
+    monkeypatch.setattr(
+        settings, "tencent_tokenhub_models", ["hy4", "glm-5.3-flash"], raising=False
+    )
+
+
 # ---------------------------------------------------------------------------
 # 1. provider 解析
 # ---------------------------------------------------------------------------

@@ -48,6 +48,10 @@ const TOOL_NAMES = {
   resume_generate: '生成简历',
   mock_interview: '模拟面试',
   skill: '技能查询',
+  rcc_training_tool: '需求澄清训练',
+  rcc_training: '需求澄清训练',
+  ict_training_tool: '业务代码推演',
+  ict_training: '业务代码推演',
 }
 
 function toolName(name) {
@@ -58,14 +62,15 @@ function toolName(name) {
 // 长回答会累积几百毫秒的解析与重排。节流到 ~10fps 肉眼无感，结束时立即渲染
 // 保证最终内容完整（不依赖最后一次节流计时器）。
 const RENDER_INTERVAL = 100
-const html = ref(renderMarkdown(props.message.content))
+const activeFiles = () => props.message.files || props.message.meta?.files || []
+const html = ref(renderMarkdown(props.message.content, activeFiles()))
 let timer = null
 let lastRender = 0
 
 function renderNow() {
   timer = null
   lastRender = Date.now()
-  html.value = renderMarkdown(props.message.content)
+  html.value = renderMarkdown(props.message.content, activeFiles())
 }
 
 watch(
@@ -85,6 +90,9 @@ watch(
     if (!streaming) renderNow()
   }
 )
+watch(activeFiles, () => {
+  if (!props.message.streaming) renderNow()
+})
 onUnmounted(() => {
   if (timer) clearTimeout(timer)
 })
@@ -202,7 +210,7 @@ onUnmounted(() => clearTimeout(copyTimer))
         <!-- 静默期常见 60~100s，超过 2s 就把秒数亮出来，让用户知道还在跑 -->
         <span v-if="elapsed > 2" class="msg-tool-elapsed">已 {{ formatElapsed(elapsed) }}</span>
       </div>
-      <div v-else-if="message.toolStatus" class="msg-tool is-done">
+      <div v-else-if="message.toolStatus && message.toolStatus.step" class="msg-tool is-done">
         已执行 {{ message.toolStatus.step }} 步工具调用
       </div>
 
@@ -222,7 +230,7 @@ onUnmounted(() => clearTimeout(copyTimer))
         </div>
       </div>
 
-      <FileCards :files="message.files" />
+      <FileCards :files="message.files || message.meta?.files" />
       <!-- 结构化载荷卡片：目前只有简历，kind 为其它值时忽略，老消息没有 meta 不受影响 -->
       <ResumeCard v-if="message.meta && message.meta.kind === 'resume'" :meta="message.meta" />
       <SourcePanel :sources="message.sources" :verification="message.verification" />

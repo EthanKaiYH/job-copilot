@@ -1,5 +1,9 @@
 import { defineStore } from 'pinia'
-import { conversationApi } from '../api'
+import { conversationApi, documentApi } from '../api'
+
+// 并发调用 create() 共用同一个请求（例如点“开始体验”后立刻在输入框发送），
+// 避免一次进入动作建出两条空“新对话”。
+let createPromise = null
 
 export const useConversationStore = defineStore('conversation', {
   state: () => ({
@@ -31,10 +35,41 @@ export const useConversationStore = defineStore('conversation', {
       this.conversations = res.data.conversations
     },
     async create() {
-      const res = await conversationApi.create({ title: '新对话', mode: 'agent' })
-      // 列表刷新与详情加载互不依赖，串行会多等一个往返
-      await Promise.all([this.loadList(), this.select(res.data.conversation_id)])
-      return res.data.conversation_id
+      if (createPromise) return createPromise
+      const task = (async () => {
+        const res = await conversationApi.create({ title: '新对话', mode: 'agent' })
+        // 列表刷新与详情加载互不依赖，串行会多等一个往返
+        await Promise.all([this.loadList(), this.select(res.data.conversation_id)])
+        return res.data.conversation_id
+      })()
+      createPromise = task
+      try {
+        return await task
+      } finally {
+        if (createPromise === task) createPromise = null
+      }
+    },
+    // 新建前先丢弃当前选中：问答区立刻进入空白“新对话”态，不必等创建接口返回
+    // 还显示着上一个会话。selectSeq 前移让在途的旧 detail 响应作废。
+    clearCurrent() {
+      ++this.selectSeq
+      this.currentId = ''
+      this.detail = null
+      this.loading = false
+      this.activeType = 'conversation'
+      this.activeNodeId = ''
+    },
+    // 工作台快速操作条 / 工作 Tab 的简历上传入口：没有会话时先建会话，
+    // 上传后只刷新详情与列表（不改变当前 activeType，避免把用户从工作视图弹走）。
+    async uploadDocument(file) {
+      if (!this.currentId) await this.create()
+      const cid = this.currentId
+      const form = new FormData()
+      form.append('conversation_id', cid)
+      form.append('file', file)
+      const res = await documentApi.upload(form)
+      await Promise.all([this.refreshMessages(), this.loadList().catch(() => {})])
+      return res.data?.document || {}
     },
     async select(id) {
       const seq = ++this.selectSeq

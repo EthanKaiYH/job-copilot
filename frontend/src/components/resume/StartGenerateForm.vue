@@ -87,12 +87,12 @@ async function onGenerate() {
   margin: 0 0 12px;
   font-size: 13px;
   line-height: 1.7;
-  color: var(--text-secondary, #6b7280);
+  color: var(--text-secondary);
 }
 .pending {
-  color: #b45309;
-  background: #fef3c7;
-  border-radius: 2px;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-radius: 3px;
   padding: 0 3px;
   font-weight: 600;
 }
@@ -110,13 +110,13 @@ async function onGenerate() {
 }
 .hint {
   font-size: 12px;
-  color: var(--text-secondary, #909399);
+  color: var(--text-muted);
 }
 .sample-hint {
   margin: 8px 0 0;
   font-size: 12px;
   line-height: 1.6;
-  color: var(--text-secondary, #909399);
+  color: var(--text-muted);
 }
 @media (max-width: 560px) {
   .extra-grid {

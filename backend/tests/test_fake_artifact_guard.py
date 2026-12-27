@@ -44,3 +44,33 @@ def test_normal_answers_untouched():
 
 def test_empty_answer_untouched():
     assert guard("", []) == ""
+
+
+def test_rcc_artifacts_collected_and_guard_not_false_positive():
+    """RCC 工具落盘文件走 round_id + artifacts 列表，不能被当成"假文件"误告警。"""
+    import json
+
+    content = json.dumps({
+        "ok": True,
+        "action": "mvp",
+        "round_id": "rcc_20261224_085502_90e68931",
+        "artifacts": ["handoff.md", "handoff.json", "mvp-reference.md", "../../etc/passwd"],
+        "reply": "MVP 参考方案已生成（独立文件 mvp-reference.md）。",
+    }, ensure_ascii=False)
+    files = ConversationChatService._collect_artifacts(content)
+    urls = [f["url"] for f in files]
+    assert urls == [
+        "/api/v1/training/rcc/rounds/rcc_20261224_085502_90e68931/artifacts/handoff.md",
+        "/api/v1/training/rcc/rounds/rcc_20261224_085502_90e68931/artifacts/handoff.json",
+        "/api/v1/training/rcc/rounds/rcc_20261224_085502_90e68931/artifacts/mvp-reference.md",
+    ]
+    assert guard("MVP 参考方案已生成并落盘（独立文件 mvp-reference.md）。", files) == (
+        "MVP 参考方案已生成并落盘（独立文件 mvp-reference.md）。"
+    )
+
+
+def test_rcc_artifacts_ignore_failed_or_invalid_payload():
+    assert ConversationChatService._collect_artifacts(
+        '{"ok": false, "round_id": "rcc_1", "artifacts": ["handoff.md"]}'
+    ) == []
+    assert ConversationChatService._collect_artifacts("not json with artifacts round_id") == []

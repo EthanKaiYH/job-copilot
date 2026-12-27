@@ -85,7 +85,7 @@ async function onStart() {
     <!-- JD 来源：让"这次到底用哪份 JD"可见可改 -->
     <p class="jd-src" :class="{ 'is-empty': !draft }">
       <AppIcon name="chart" :size="13" />
-      <span v-if="draft">本次使用「JD 分析」页粘贴的 JD（{{ draft.length }} 字）</span>
+      <span v-if="draft">本次使用「JD 解析」页粘贴的 JD（{{ draft.length }} 字）</span>
       <span v-else>未粘贴 JD：将复用最近一次分析（没有则需先粘贴）</span>
       <button type="button" class="jd-src-link" @click="startDialog.tab = 'analysis'">
         {{ draft ? '修改' : '去粘贴' }}
