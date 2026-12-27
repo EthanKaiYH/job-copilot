@@ -1,6 +1,30 @@
 import client, { longClient, BULK_TIMEOUT } from './client'
+import {
+  tcaArchiveApi,
+  tcaAssessApi,
+  tcaCollabApi,
+  tcaInterviewApi,
+  tcaLedgerApi,
+  tcaObsidianApi,
+  tcaProjectApi,
+  tcaRetestApi,
+  tcaScanApi,
+  tcaTrainApi,
+} from './tca'
 
 export { notifyError, ADMIN_TOKEN_KEY } from './client'
+export {
+  tcaArchiveApi,
+  tcaAssessApi,
+  tcaCollabApi,
+  tcaInterviewApi,
+  tcaLedgerApi,
+  tcaObsidianApi,
+  tcaProjectApi,
+  tcaRetestApi,
+  tcaScanApi,
+  tcaTrainApi,
+} from './tca'
 
 // 分组依据：普通 CRUD 走 30 秒；上传 / LLM 分析 / 导出走 120 秒；
 // 知识库重建与自主扩充实测 1~2 分钟，单独给 300 秒。

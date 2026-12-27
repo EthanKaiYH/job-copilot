@@ -1,9 +1,11 @@
 <script setup>
+import { useRouter } from 'vue-router'
 import { useUiStore } from '../../stores/ui'
 import AppIcon from './AppIcon.vue'
 import ModelSelector from '../topbar/ModelSelector.vue'
 
 const ui = useUiStore()
+const router = useRouter()
 
 // 5 个主 Tab：工作台 / 问答 / JD 解析 / 简历优化 / 模拟面试
 const TABS = [
@@ -34,6 +36,14 @@ const TABS = [
           @click="ui.toggleContext('conversations')"
         >
           <AppIcon name="panel" :size="17" />
+        </button>
+        <button
+          class="topnav-icon-btn topnav-tca-btn"
+          title="知识地图（TCA）"
+          aria-label="知识地图"
+          @click="router.push('/tca/projects')"
+        >
+          <AppIcon name="library" :size="17" />
         </button>
       </div>
 

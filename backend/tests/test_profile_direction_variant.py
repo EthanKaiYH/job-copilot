@@ -221,10 +221,12 @@ def _patch_db():
     yield
     factory.remove()
     # 与 test_resume_persistence 相同：恢复必须在类上完成，且只恢复本模块
-    # 真正捕获到的对象。classmethod(None) 会把坏方法留给后续模块。
-    DatabaseManager.get_session = classmethod(original_get_session)
-    DatabaseManager.ensure_tables = classmethod(original_ensure_tables)
-    DatabaseManager.remove_session = classmethod(original_remove_session)
+    # 真正捕获到的对象。__dict__ 里取到的已是 classmethod 对象，直接赋回；
+    # 再包一层 classmethod() 会把坏方法留给后续模块（'classmethod' object
+    # is not callable）。
+    DatabaseManager.get_session = original_get_session
+    DatabaseManager.ensure_tables = original_ensure_tables
+    DatabaseManager.remove_session = original_remove_session
 
 
 @pytest.fixture
