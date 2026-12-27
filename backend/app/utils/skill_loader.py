@@ -265,14 +265,15 @@ def load_reference(name: str, reference: str) -> str:
     if not _SKILL_NAME_PATTERN.fullmatch(name):
         raise ValueError(f"非法技能名: {name!r}")
     skill_dir = os.path.realpath(os.path.join(_skills_root(), name))
-    target = os.path.realpath(os.path.join(skill_dir, (reference or "").strip()))
+    relative = (reference or "").strip().replace("\\", "/")
+    target = os.path.realpath(os.path.join(skill_dir, relative))
     if not target.startswith(skill_dir + os.sep):
         raise ValueError(f"越界的 reference 路径: {reference!r}")
-    if not target.startswith(os.path.join(skill_dir, "references") + os.sep):
-        raise ValueError("reference 必须位于技能目录的 references/ 下")
     private_relative = _private_reference_hit(target)
     if private_relative:
         raise ValueError(f"禁止读取 {private_relative}：{_PRIVATE_REFERENCE_REASON}")
+    if not target.startswith(os.path.join(skill_dir, "references") + os.sep):
+        raise ValueError("reference 必须位于技能目录的 references/ 下")
     if not target.endswith(".md") or not os.path.isfile(target):
         raise FileNotFoundError(reference)
     with open(target, "r", encoding="utf-8") as f:

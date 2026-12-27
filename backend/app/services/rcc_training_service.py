@@ -2720,7 +2720,7 @@ class RccTrainingService:
     # -- validators ------------------------------------------------------
 
     def _validator_path(self, filename: str) -> str:
-        if not isinstance(filename, str) or not filename:
+        if filename not in ("validate_handoff.py", "validate_round.py"):
             raise RccStorageError("校验脚本名称非法")
         scripts_dir = os.path.realpath(
             ResourceUtils.get_resource_path(
