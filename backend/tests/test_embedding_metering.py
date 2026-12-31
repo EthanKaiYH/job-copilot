@@ -133,7 +133,7 @@ def test_uses_vendor_total_tokens(recorded):
     assert recorded[0]["texts_count"] == 2
     assert recorded[0]["text_type"] == "document"
     assert recorded[0]["error"] is None
-    assert recorded[0]["model"] == "text-embedding-v3"
+    assert recorded[0]["model"] == "qwen3.7-text-embedding-flash"
 
 
 def test_missing_usage_is_none_not_zero(recorded):
@@ -164,7 +164,7 @@ def test_batches_split_and_each_call_recorded(recorded):
         calls.append(kwargs)
         return FakeResp(tokens=100, count=len(kwargs["input"]))
 
-    emb = MeteredDashScopeEmbeddings(caller=caller, batch_size=25)
+    emb = MeteredDashScopeEmbeddings(model="text-embedding-v3", caller=caller, batch_size=25)
 
     vectors = emb.embed_documents([f"t{i}" for i in range(60)])
 
@@ -179,7 +179,7 @@ def test_batches_split_and_each_call_recorded(recorded):
 def test_default_v3_batches_respect_api_limit_and_text_identity(recorded, size):
     """默认构造按 6 条分批，且任何物理请求都不能超过 v3 的 10 条上限。"""
     caller = make_v3_batch_boundary_caller()
-    emb = MeteredDashScopeEmbeddings(caller=caller)
+    emb = MeteredDashScopeEmbeddings(model="text-embedding-v3", caller=caller)
     texts = [f"text-{i}" for i in range(size)]
 
     vectors = emb.embed_documents(texts)
@@ -197,7 +197,7 @@ def test_default_v3_batches_respect_api_limit_and_text_identity(recorded, size):
 def test_explicit_v3_batch_size_25_is_clamped_with_warning(recorded, caplog):
     caller = make_v3_batch_boundary_caller()
     with caplog.at_level(logging.WARNING, logger="app.core.metered_embeddings"):
-        emb = MeteredDashScopeEmbeddings(caller=caller, batch_size=25)
+        emb = MeteredDashScopeEmbeddings(model="text-embedding-v3", caller=caller, batch_size=25)
 
     vectors = emb.embed_documents([f"text-{i}" for i in range(25)])
 

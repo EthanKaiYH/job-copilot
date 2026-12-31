@@ -614,7 +614,7 @@ class DocumentIndexService:
         return hypo
 
     def _search_conversation_docs(self, conversation_db, query: str, limit: int) -> list[Document]:
-        """向量检索：两级策略（阈值检索 + 相似度兜底）。"""
+        """向量检索：阈值 > 0 时走两级（阈值 + 相似度兜底），否则直出 top-k 送入混合重排。"""
         # HyDE（ISSUE-07）：只作用于向量通道；BM25 与重排仍用原始 query
         #（见 _hybrid_retrieve）。开关关闭时这里是纯判断，路径与之前完全一致。
         vector_query = query
@@ -623,15 +623,18 @@ class DocumentIndexService:
             # 失败时 _hyde_expand 回退的就是原 query，此时不把问题拼两遍
             if hypo and hypo != query:
                 vector_query = f"{query}\n{hypo}"
-        threshold_retriever = conversation_db.as_retriever(
-            search_type="similarity_score_threshold",
-            search_kwargs={"k": limit, "score_threshold": 0.35},
-        )
-        docs = threshold_retriever.get_relevant_documents(vector_query)
-        if docs:
-            return docs
 
-        # 文件概述类问题与超短文本的向量相似度常常偏低，兜底返回最相关分片
+        threshold = float(settings.conversation_vector_score_threshold or 0.0)
+        if threshold > 0:
+            threshold_retriever = conversation_db.as_retriever(
+                search_type="similarity_score_threshold",
+                search_kwargs={"k": limit, "score_threshold": threshold},
+            )
+            docs = threshold_retriever.get_relevant_documents(vector_query)
+            if docs:
+                return docs
+
+        # 直出 top-k 相似度候选：避免高门槛造成候选池截断与二次重复 embed_query 调用
         fallback_retriever = conversation_db.as_retriever(
             search_type="similarity",
             search_kwargs={"k": limit},
@@ -726,7 +729,7 @@ class DocumentIndexService:
             # top_k >= 候选池上限（默认 10）时，这道闸门会与 listwise 层的闸门
             # 叠加，把重排静默短路。top_k 只决定返回几条，不决定是否重排。
             return docs[:top_k]
-        strategy = (settings.rerank_strategy or "listwise").strip().lower()
+        strategy = (settings.rerank_strategy or "dashscope").strip().lower()
         if strategy == "off":
             return docs[:top_k]
         with span("rerank", strategy=strategy, docs=len(docs)):
@@ -749,7 +752,7 @@ class DocumentIndexService:
             # 与 _rerank_docs 的早退同一语义：≤1 篇没有顺序可言，其余一律真的重排
             return docs[:top_k]
 
-        strategy = (settings.rerank_strategy or "listwise").strip().lower()
+        strategy = (settings.rerank_strategy or "dashscope").strip().lower()
         if strategy == "off":
             return docs[:top_k]
         if strategy == "rrf":
@@ -764,14 +767,81 @@ class DocumentIndexService:
             # 旧代码这里是 debug 级，生产环境完全看不到降级原因
             logger.warning("BGE Reranker 不可用，降级到 %s: %s", strategy, exc)
 
-        # 方案二：LLM 重排
+        # 方案二：百炼专用 Cross-Encoder 重排（默认）或 LLM 重排
         try:
+            if strategy == "dashscope":
+                return self._rerank_with_dashscope(query, docs, top_k)
             if strategy == "per_doc":
                 return self._rerank_with_llm(query, docs, top_k)
             return self._rerank_with_listwise(query, docs, top_k)
         except Exception as exc:
-            logger.warning("LLM 重排失败，降级到 RRF: %s", exc)
+            logger.warning("%s 重排失败，降级到 RRF: %s", strategy, exc)
             return self._rrf_fuse(lists or [docs], top_k=top_k)
+
+    def _rerank_with_dashscope(
+        self, query: str, docs: list[Document], top_k: int = 4
+    ) -> list[Document]:
+        """使用百炼专用重排模型（默认 qwen3.7-text-rerank）对候选分片全文重排。
+
+        不截断到 llm_rerank_char_limit（300 字）：2026-12-31 实测 300 字截断会让
+        qwen3.7-text-rerank 的 MRR 从 0.955 暴跌至 0.776（切掉了 700 字分片后半段答案），
+        传完整分片则仅多 ~15ms 延迟即可拿到最高排序质量。
+        """
+        import dashscope
+
+        candidates = self._limit_candidates(docs)
+        if len(candidates) <= 1:
+            return candidates[:top_k]
+
+        api_key = settings.dashscope_api_key or os.environ.get("DASHSCOPE_API_KEY") or None
+        call_kwargs: dict = {
+            "model": settings.rerank_model,
+            "query": query,
+            "documents": [doc.page_content for doc in candidates],
+            "top_n": min(top_k, len(candidates)),
+        }
+        if api_key:
+            call_kwargs["api_key"] = api_key
+
+        resp = dashscope.TextReRank.call(**call_kwargs)
+        status = getattr(resp, "status_code", 0) or 0
+        if status != 200:
+            code = getattr(resp, "code", "") or ""
+            message = getattr(resp, "message", "") or ""
+            raise RuntimeError(f"DashScope TextReRank HTTP {status} {code} {message}".strip())
+
+        output = getattr(resp, "output", None) or {}
+        results = output.get("results") or []
+        if not results:
+            raise ValueError("DashScope TextReRank 返回空结果")
+
+        ranked: list[Document] = []
+        seen: set[int] = set()
+        for item in results:
+            try:
+                index = int(item["index"])
+                score = float(item.get("relevance_score", 0.0))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 0 <= index < len(candidates) and index not in seen:
+                seen.add(index)
+                doc = candidates[index]
+                doc.metadata["score"] = score
+                doc.metadata["score_source"] = "dashscope_rerank"
+                ranked.append(doc)
+                if len(ranked) >= top_k:
+                    break
+
+        # 供应商返回条目不足 top_k 时按原召回顺序补齐并单独标明来源
+        for index, doc in enumerate(candidates):
+            if len(ranked) >= top_k:
+                break
+            if index not in seen:
+                seen.add(index)
+                doc.metadata["score"] = 0.0
+                doc.metadata["score_source"] = "rerank_fallback_order"
+                ranked.append(doc)
+        return ranked
 
     def _rerank_with_bge(self, query: str, docs: list[Document]) -> list[Document] | None:
         """使用 BGE Reranker 模型进行重排序（需要 FlagEmbedding 库）。
@@ -1003,7 +1073,7 @@ class DocumentIndexService:
             # embedding 消耗在账本里是零行（不是零消耗）
             from app.core.metered_embeddings import MeteredDashScopeEmbeddings
 
-            self.embeddings = MeteredDashScopeEmbeddings(model="text-embedding-v3")
+            self.embeddings = MeteredDashScopeEmbeddings(model=settings.embedding_model)
         return self.embeddings
 
     def _conversation_lock(self, conversation_id: str) -> threading.RLock:

@@ -568,12 +568,12 @@ def test_public_retrieval_span_when_conversation_has_no_hits():
 def test_rerank_span_wraps_the_whole_strategy():
     service = DocumentIndexService()
     service._rerank_with_bge = lambda q, d: None
-    service._rerank_with_listwise = lambda q, d, k: d[:k]
+    service._rerank_with_dashscope = lambda q, d, k: d[:k]
     with pt.trace_scope("chat") as t:
         result = service._rerank_docs("问题", _docs(6), top_k=4)
     assert len(result) == 4
     rerank = next(s for s in t.spans if s["name"] == "rerank")
-    assert rerank["attrs"]["strategy"] == "listwise" and rerank["attrs"]["docs"] == 6
+    assert rerank["attrs"]["strategy"] == "dashscope" and rerank["attrs"]["docs"] == 6
 
 
 def test_rerank_not_recorded_when_no_rerank_needed():
@@ -591,6 +591,7 @@ def test_rerank_fallback_to_rrf_keeps_working_and_is_still_timed():
     def boom(q, d, k):
         raise RuntimeError("模型挂了")
 
+    service._rerank_with_dashscope = boom
     service._rerank_with_listwise = boom
     with pt.trace_scope("chat") as t:
         result = service._rerank_docs("问题", _docs(6), top_k=4, lists=[_docs(6)])

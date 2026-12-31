@@ -154,13 +154,18 @@ def test_allowed_models_isolated_by_role():
     user_models = allowed_models(ROLE_USER)
     admin_models = allowed_models(ROLE_ADMIN)
     assert user_models == [
-        "qwen3.8-flash",
-        "qwen3.8-omni-flash",
+        "qwen4-35b-a3b",
         "qwen3.7-flash",
+        "deepseek-v4.1-flash-1214",
         # 2026-11-30：天翼 xing4.1-preview 对普通用户开放
         "xing4.1-preview",
     ]
     assert set(user_models) < set(admin_models)
+    assert "kimi/kimi-k3.2-flash" in admin_models
+    assert "kimi/kimi-k3.2-flash" not in user_models
+    for removed in ("qwen3.8-flash", "qwen3.8-omni-flash"):
+        assert removed not in user_models
+        assert removed not in admin_models
     # 管理员 = 百炼清单 + 天翼（腾讯 / AutoClaw 清单已于 2026-12-22 清空）
     assert admin_models == list(settings.llm_selectable_models) + list(
         settings.tencent_tokenhub_models
@@ -180,37 +185,48 @@ def test_allowed_models_isolated_by_role():
     user_models.append("hack")
     admin_models.append("hack")
     assert allowed_models(ROLE_USER) == [
-        "qwen3.8-flash",
-        "qwen3.8-omni-flash",
+        "qwen4-35b-a3b",
         "qwen3.7-flash",
+        "deepseek-v4.1-flash-1214",
         "xing4.1-preview",
     ]
     assert "hack" not in allowed_models(ROLE_ADMIN)
 
 
 def test_default_model_by_role():
-    assert default_model(ROLE_USER) == "qwen3.8-flash"
+    assert default_model(ROLE_USER) == "qwen4-35b-a3b"
     assert default_model(ROLE_ADMIN) == settings.llm_model
 
 
 def test_resolve_model_rules():
     # 空 → 角色默认
-    assert resolve_model(ROLE_USER, "") == "qwen3.8-flash"
-    assert resolve_model(ROLE_USER, None) == "qwen3.8-flash"
+    assert resolve_model(ROLE_USER, "") == "qwen4-35b-a3b"
+    assert resolve_model(ROLE_USER, None) == "qwen4-35b-a3b"
     # 白名单内
     assert resolve_model(ROLE_USER, "qwen3.7-flash") == "qwen3.7-flash"
+    assert resolve_model(ROLE_USER, "deepseek-v4.1-flash-1214") == "deepseek-v4.1-flash-1214"
     # 天翼对普通用户开放（第一条非百炼的公开通道）
     assert resolve_model(ROLE_USER, "xing4.1-preview") == "xing4.1-preview"
-    # 越权 → ValueError
+    # 越权 → ValueError（管理员专属模型与已移除模型对普通用户不可选）
+    with pytest.raises(ValueError):
+        resolve_model(ROLE_USER, "kimi/kimi-k3.2-flash")
     with pytest.raises(ValueError):
         resolve_model(ROLE_USER, "qwen3.8-max")
     with pytest.raises(ValueError):
         resolve_model(ROLE_USER, "kimi-k3")
-    # 2026-12-22 起，偏贵模型与腾讯 / AutoClaw 模型对管理员也不可选
-    for removed in ("qwen-plus", "qwen3.8-2.4t-a95b", "hy4", "zai_glm-5.3-flash"):
+    # 已移除的模型对管理员也不可选
+    for removed in (
+        "qwen3.8-flash",
+        "qwen3.8-omni-flash",
+        "qwen-plus",
+        "qwen3.8-2.4t-a95b",
+        "hy4",
+        "zai_glm-5.3-flash",
+    ):
         with pytest.raises(ValueError):
             resolve_model(ROLE_ADMIN, removed)
-    # 管理员可用全部清单
+    # 管理员可用全部清单（含 kimi/kimi-k3.2-flash）
+    assert resolve_model(ROLE_ADMIN, "kimi/kimi-k3.2-flash") == "kimi/kimi-k3.2-flash"
     for model in settings.llm_selectable_models:
         assert resolve_model(ROLE_ADMIN, model) == model
 
@@ -232,14 +248,14 @@ def test_request_model_scope_visible_in_sync_generator():
     def consumer():
         return current_chat_model()
 
-    with request_model_scope("qwen3.8-flash", ROLE_USER):
-        assert consumer() == "qwen3.8-flash"
+    with request_model_scope("qwen4-35b-a3b", ROLE_USER):
+        assert consumer() == "qwen4-35b-a3b"
 
     def scoped_generator():
-        with request_model_scope("qwen3.8-flash", ROLE_USER):
+        with request_model_scope("qwen4-35b-a3b", ROLE_USER):
             yield consumer()
 
-    assert list(scoped_generator()) == ["qwen3.8-flash"]
+    assert list(scoped_generator()) == ["qwen4-35b-a3b"]
 
 
 # ---------------------------------------------------------------------------
@@ -297,12 +313,12 @@ def test_models_endpoint_by_role(client):
     user_body = client.get("/api/v1/models").json()
     assert user_body["data"]["role"] == "user"
     assert user_body["data"]["models"] == [
-        "qwen3.8-flash",
-        "qwen3.8-omni-flash",
+        "qwen4-35b-a3b",
         "qwen3.7-flash",
+        "deepseek-v4.1-flash-1214",
         "xing4.1-preview",
     ]
-    assert user_body["data"]["default"] == "qwen3.8-flash"
+    assert user_body["data"]["default"] == "qwen4-35b-a3b"
 
     admin_body = client.get("/api/v1/models", headers=_headers(create_token("admin"))).json()
     assert admin_body["data"]["role"] == "admin"

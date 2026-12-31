@@ -141,5 +141,5 @@ def test_teleai_open_to_every_account():
     for role in (ROLE_USER, ROLE_ADMIN):
         assert TELEAI_MODEL in allowed_models(role)
         assert resolve_model(role, TELEAI_MODEL) == TELEAI_MODEL
-    # 开放给用户不等于改默认：普通用户默认仍是 qwen3.8-flash
-    assert resolve_model(ROLE_USER, None) == "qwen3.8-flash"
+    # 开放给用户不等于改默认：普通用户默认仍是 qwen4-35b-a3b
+    assert resolve_model(ROLE_USER, None) == "qwen4-35b-a3b"

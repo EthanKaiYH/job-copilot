@@ -113,6 +113,8 @@ def build_facts() -> list[tuple[str, str, str]]:
         ("主模型默认（LLM_MODEL）", f"`{fields['llm_model'].default}`", "`backend/app/core/config.py` `Settings.llm_model`"),
         ("小模型默认（LLM_SMALL_MODEL）", f"`{fields['llm_small_model'].default}`", "`backend/app/core/config.py` `Settings.llm_small_model`"),
         ("多模态模型默认（MULTIMODAL_MODEL）", f"`{fields['multimodal_model'].default}`", "`backend/app/core/config.py` `Settings.multimodal_model`"),
+        ("向量模型默认（EMBEDDING_MODEL）", f"`{fields['embedding_model'].default}`", "`backend/app/core/config.py` `Settings.embedding_model`"),
+        ("重排策略默认（RERANK_STRATEGY / RERANK_MODEL）", f"`{fields['rerank_strategy'].default}` / `{fields['rerank_model'].default}`", "`backend/app/core/config.py` `Settings.rerank_strategy`"),
         (f"Agent 工具（{len(tool_names)} 个）", "、".join(f"`{name}`" for name in tool_names), "`backend/app/tools/__init__.py` `__all__`（注册见 `conversation_chat_service.py`）"),
         ("聊天接口（非流式）", f"POST `{chat_paths[0]}`", "`backend/app/main.py` 路由表"),
         ("聊天接口（SSE 流式）", f"POST `{chat_paths[1]}`", "`backend/app/main.py` 路由表"),

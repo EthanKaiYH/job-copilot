@@ -31,9 +31,11 @@ flowchart LR
 
 | 事实 | 值 | 代码来源 |
 |---|---|---|
-| 主模型默认（LLM_MODEL） | `qwen3.8-flash` | `backend/app/core/config.py` `Settings.llm_model` |
+| 主模型默认（LLM_MODEL） | `qwen4-35b-a3b` | `backend/app/core/config.py` `Settings.llm_model` |
 | 小模型默认（LLM_SMALL_MODEL） | `qwen3.7-flash` | `backend/app/core/config.py` `Settings.llm_small_model` |
-| 多模态模型默认（MULTIMODAL_MODEL） | `qwen-vl-plus` | `backend/app/core/config.py` `Settings.multimodal_model` |
+| 多模态模型默认（MULTIMODAL_MODEL） | `qwen4-35b-a3b` | `backend/app/core/config.py` `Settings.multimodal_model` |
+| 向量模型默认（EMBEDDING_MODEL） | `qwen3.7-text-embedding-flash` | `backend/app/core/config.py` `Settings.embedding_model` |
+| 重排策略默认（RERANK_STRATEGY / RERANK_MODEL） | `dashscope` / `qwen3.7-text-rerank` | `backend/app/core/config.py` `Settings.rerank_strategy` |
 | Agent 工具（11 个） | `WebSearchTool`、`WordDocumentTool`、`HtmlDocumentTool`、`JdParserTool`、`ResumeScoreTool`、`ProjectRewriteTool`、`MockInterviewTool`、`SkillTool`、`ResumeGenerateTool`、`RccTrainingTool`、`IctTrainingTool` | `backend/app/tools/__init__.py` `__all__`（注册见 `conversation_chat_service.py`） |
 | 聊天接口（非流式） | POST `/api/v1/conversation/chat` | `backend/app/main.py` 路由表 |
 | 聊天接口（SSE 流式） | POST `/api/v1/conversation/chat/stream` | `backend/app/main.py` 路由表 |

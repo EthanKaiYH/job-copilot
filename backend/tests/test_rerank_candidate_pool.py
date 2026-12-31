@@ -85,12 +85,13 @@ def test_listwise_reranks_even_when_top_k_reaches_candidate_cap(spy_llm):
     assert all(d.metadata.get("score_source") == "llm_listwise" for d in ranked)
 
 
-def test_full_path_reranks_at_limit_10(spy_llm):
+def test_full_path_reranks_at_limit_10(spy_llm, monkeypatch):
     """从 `_rerank_docs` 入口走完整链路：评测出事的 limit=10 档必须发 LLM。
 
     旧代码在入口（len(docs) <= top_k）与 listwise 层（len(candidates) <= top_k）
     有两道等效闸门，只修一层仍会漏，这里两道一起钉住。
     """
+    monkeypatch.setattr(settings, "rerank_strategy", "listwise")
     service = DocumentIndexService()
     ranked = service._rerank_docs("任意问题", _docs(15), top_k=10)
 
@@ -120,8 +121,9 @@ def test_candidate_pool_is_truncated_before_rerank(spy_llm):
     assert f"[{settings.llm_rerank_max_docs}]" not in prompt
 
 
-def test_rerank_docs_reranks_even_when_docs_fit_top_k(spy_llm):
+def test_rerank_docs_reranks_even_when_docs_fit_top_k(spy_llm, monkeypatch):
     """外层早退已从"候选数不超过 top_k"收紧到"≤1 篇"。"""
+    monkeypatch.setattr(settings, "rerank_strategy", "listwise")
     service = DocumentIndexService()
     ranked = service._rerank_docs("任意问题", _docs(4), top_k=4)
 
@@ -165,3 +167,66 @@ def test_fill_positions_are_marked_separately_from_llm_ranking(spy_llm):
     assert [d.metadata["score_source"] for d in ranked] == [
         "llm_listwise", "llm_listwise", "rerank_fallback_order", "rerank_fallback_order",
     ]
+
+
+def test_dashscope_rerank_sends_full_chunk_text_and_marks_source(monkeypatch):
+    """默认策略 dashscope（qwen3.7-text-rerank）必须发送完整分片（不截断 300 字）并标明来源。"""
+    import sys
+
+    captured = []
+
+    def fake_call(**kwargs):
+        captured.append(kwargs)
+        return SimpleNamespace(
+            status_code=200,
+            output={
+                "results": [
+                    {"index": 2, "relevance_score": 0.92},
+                    {"index": 0, "relevance_score": 0.71},
+                ]
+            },
+        )
+
+    fake_dashscope = SimpleNamespace(TextReRank=SimpleNamespace(call=fake_call))
+    monkeypatch.setitem(sys.modules, "dashscope", fake_dashscope)
+    monkeypatch.setattr(settings, "rerank_strategy", "dashscope")
+
+    long_docs = [
+        Document(page_content=f"前300字{'a' * 320}后半段答案-{i}")
+        for i in range(4)
+    ]
+    service = DocumentIndexService()
+    service._rerank_with_bge = lambda q, d: None
+    ranked = service._rerank_docs("找答案", long_docs, top_k=3)
+
+    assert len(captured) == 1
+    assert captured[0]["model"] == settings.rerank_model
+    # 严禁截断到 300 字
+    assert all("后半段答案-" in text for text in captured[0]["documents"])
+    assert [d.page_content[-1] for d in ranked] == ["2", "0", "1"]
+    assert [d.metadata["score_source"] for d in ranked] == [
+        "dashscope_rerank",
+        "dashscope_rerank",
+        "rerank_fallback_order",
+    ]
+    assert ranked[0].metadata["score"] == pytest.approx(0.92)
+
+
+def test_dashscope_rerank_error_falls_back_to_rrf(monkeypatch):
+    """DashScope TextReRank 返回非 200 时自动降级 RRF，不抛异常。"""
+    import sys
+
+    def fake_call(**kwargs):
+        return SimpleNamespace(status_code=503, code="ServiceUnavailable", message="busy", output=None)
+
+    fake_dashscope = SimpleNamespace(TextReRank=SimpleNamespace(call=fake_call))
+    monkeypatch.setitem(sys.modules, "dashscope", fake_dashscope)
+    monkeypatch.setattr(settings, "rerank_strategy", "dashscope")
+
+    docs = _docs(5)
+    service = DocumentIndexService()
+    service._rerank_with_bge = lambda q, d: None
+    ranked = service._rerank_docs("问题", docs, top_k=3, lists=[docs])
+
+    assert len(ranked) == 3
+    assert all(d.metadata.get("score_source") == "rrf" for d in ranked)

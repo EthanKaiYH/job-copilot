@@ -113,7 +113,15 @@ def check_embedding_api(key: str) -> CheckResult:
         MeteredDashScopeEmbeddings,
     )
 
+    try:
+        from app.core.config import settings
+
+        emb_model = settings.embedding_model
+    except Exception:  # noqa: BLE001
+        emb_model = "qwen3.7-text-embedding-flash"
+
     embeddings = MeteredDashScopeEmbeddings(
+        model=emb_model,
         caller=dashscope.TextEmbedding.call,
         api_key=key,
         max_retries=0,
@@ -164,7 +172,7 @@ def check_multimodal_api(key: str) -> CheckResult:
 
         model = settings.multimodal_model
     except Exception:  # noqa: BLE001  # 检测器可独立于应用配置使用
-        model = "qwen-vl-plus"
+        model = "qwen4-35b-a3b"
 
     started = time.perf_counter()
     resp: Any = None

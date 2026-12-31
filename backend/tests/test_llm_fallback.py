@@ -53,6 +53,12 @@ class TestQuotaErrorDetection:
         assert _is_quota_error(ValueError("code: Arrearage message: 欠费"))
         assert _is_quota_error(ValueError("code: InvalidApiKey.NotFound"))
         assert _is_quota_error(ValueError("code: Model.NotExist"))
+        assert _is_quota_error(
+            RuntimeError(
+                "Error code: 403 - {'error': {'message': 'Free quota exhausted.', "
+                "'type': 'insufficient_quota', 'code': 'insufficient_quota'}}"
+            )
+        )
 
     def test_non_quota_errors_do_not_match(self):
         assert not _is_quota_error(ValueError("Connection refused"))
@@ -200,9 +206,10 @@ class TestCompatibleModeRouting:
         monkeypatch.setattr(settings, "dashscope_api_key", "sk-test", raising=False)
 
     def test_new_model_uses_compatible_client(self):
-        llm = build_chat_llm("qwen3.8-max")
-        assert isinstance(llm, CompatibleFallbackChatModel)
-        assert str(llm.openai_api_base).rstrip("/") == settings.llm_compatible_base_url
+        for model in ("qwen4-35b-a3b", "deepseek-v4.1-flash-1214", "kimi/kimi-k3.2-flash"):
+            llm = build_chat_llm(model)
+            assert isinstance(llm, CompatibleFallbackChatModel)
+            assert str(llm.openai_api_base).rstrip("/") == settings.llm_compatible_base_url
 
     def test_legacy_model_stays_on_native_client(self):
         # 默认降级链里含新模型，但主模型是老模型时不应被拖去兼容模式
@@ -213,15 +220,24 @@ class TestCompatibleModeRouting:
     def test_native_chain_drops_compatible_models(self):
         llm = build_chat_llm("qwen-vl-plus")
         assert not isinstance(llm, CompatibleFallbackChatModel)
-        assert "qwen3.8-max" not in llm.fallback_models
-        assert "qwen3.8-flash" not in llm.fallback_models
+        assert "qwen4-35b-a3b" not in llm.fallback_models
+        assert "qwen3.7-flash" not in llm.fallback_models
 
     def test_compatible_chain_keeps_only_remaining_cheap_models(self):
-        llm = build_chat_llm("qwen3.8-max")
-        assert "deepseek-v4.1-flash" in llm.fallback_models
-        assert "qwen3.8-omni-flash" in llm.fallback_models
-        # 2026-12-22 移除的偏贵模型 / 腾讯 / AutoClaw 不应再进入降级链
-        for removed in ("qwen-plus", "qwen3.8-2.4t-a95b", "kimi-k3", "hy4", "zai_glm-5.3-flash"):
+        llm = build_chat_llm("kimi/kimi-k3.2-flash")
+        assert "qwen4-35b-a3b" in llm.fallback_models
+        assert "qwen3.7-flash" in llm.fallback_models
+        assert "deepseek-v4.1-flash-1214" in llm.fallback_models
+        # 已移除的旧模型 / 偏贵模型 / 腾讯 / AutoClaw 不应再进入降级链
+        for removed in (
+            "qwen3.8-flash",
+            "qwen3.8-omni-flash",
+            "qwen-plus",
+            "qwen3.8-2.4t-a95b",
+            "kimi-k3",
+            "hy4",
+            "zai_glm-5.3-flash",
+        ):
             assert removed not in llm.fallback_models
 
     def test_kimi_k3_sampling_params_are_fixed(self):
@@ -231,10 +247,10 @@ class TestCompatibleModeRouting:
         assert llm.top_p is None
 
     def test_switch_restores_temperature_after_kimi(self):
-        llm = build_chat_llm("qwen3.8-max", temperature=0.3)
+        llm = build_chat_llm("qwen4-35b-a3b", temperature=0.3)
         llm._switch_to("kimi-k3")
         assert llm.temperature == 1.0
-        llm._switch_to("qwen3.8-flash")
+        llm._switch_to("qwen3.7-flash")
         assert llm.temperature == 0.3
 
     def test_defaults_come_from_selectable_models(self):
@@ -263,31 +279,34 @@ class TestThinkingSwitch:
         monkeypatch.setattr(settings, "dashscope_api_key", "sk-test", raising=False)
 
     def test_thinking_off_goes_into_extra_body(self):
-        llm = build_chat_llm("qwen3.8-flash", enable_thinking=False)
-        assert llm.extra_body == {"enable_thinking": False}
+        for model in ("qwen4-35b-a3b", "qwen3.7-flash", "deepseek-v4.1-flash-1214"):
+            llm = build_chat_llm(model, enable_thinking=False)
+            assert llm.extra_body == {"enable_thinking": False}
 
     def test_thinking_unset_keeps_server_default(self):
-        llm = build_chat_llm("qwen3.8-flash")
+        llm = build_chat_llm("qwen4-35b-a3b")
         assert llm.extra_body is None
 
     def test_thinking_is_part_of_cache_key(self):
         """lru_cache 必须区分开关：否则先建的无思考客户端会被后一次复用，开关静默失效。"""
-        off = build_chat_llm("qwen3.8-flash", enable_thinking=False)
-        on = build_chat_llm("qwen3.8-flash")
+        off = build_chat_llm("qwen4-35b-a3b", enable_thinking=False)
+        on = build_chat_llm("qwen4-35b-a3b")
         assert off is not on
         assert off.extra_body == {"enable_thinking": False}
         assert on.extra_body is None
 
     def test_fallback_drops_unsupported_thinking_param(self):
-        """降级链上有 deepseek/kimi/qwen-plus，给它们传 enable_thinking 有 400 风险。"""
-        llm = build_chat_llm("qwen3.8-flash", enable_thinking=False)
+        """降级链上遇到不认 enable_thinking 的模型时撤掉该参数，避免 400。"""
+        llm = build_chat_llm("qwen4-35b-a3b", enable_thinking=False)
         llm._switch_to("qwen-plus")
         assert llm.extra_body is None
-        llm._switch_to("qwen3.8-flash")
+        llm._switch_to("kimi/kimi-k3.2-flash")
+        assert llm.extra_body is None
+        llm._switch_to("qwen4-35b-a3b")
         assert llm.extra_body == {"enable_thinking": False}
 
     def test_max_tokens_on_compatible_client(self):
-        llm = build_chat_llm("qwen3.8-flash", max_tokens=600)
+        llm = build_chat_llm("qwen4-35b-a3b", max_tokens=600)
         assert llm.max_tokens == 600
 
     def test_max_tokens_on_native_client_goes_to_model_kwargs(self):

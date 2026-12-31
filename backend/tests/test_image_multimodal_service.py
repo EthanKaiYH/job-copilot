@@ -63,6 +63,62 @@ class TestImageMultimodalService(unittest.TestCase):
         ).strip()
         self.assertEqual(cleaned, "这是一张截图")
 
+    def test_multimodal_content_parts_compatible_mode_encodes_data_uri(self):
+        from app.core.llm_factory import build_multimodal_content_parts
+
+        image_dir = ResourceUtils.ensure_resource_dir(os.path.join("uploads", "images", "conv_oai"))
+        image_path = os.path.join(image_dir, "sample.png")
+        with open(image_path, "wb") as file_obj:
+            file_obj.write(b"\x89PNG\r\n\x1a\nfake")
+
+        parts = build_multimodal_content_parts([image_path], "提取JD", compatible_mode=True)
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(parts[0]["type"], "image_url")
+        self.assertTrue(parts[0]["image_url"]["url"].startswith("data:image/png;base64,"))
+        self.assertEqual(parts[1], {"type": "text", "text": "提取JD"})
+
+        native_parts = build_multimodal_content_parts([image_path], "提取JD", compatible_mode=False)
+        self.assertEqual(native_parts, [{"image": image_path}, {"text": "提取JD"}])
+
+    def test_invoke_multimodal_uses_openai_format_for_compatible_client(self):
+        from unittest.mock import patch
+        from langchain_core.messages import AIMessage
+        from app.core.llm_factory import CompatibleFallbackChatModel
+
+        image_dir = ResourceUtils.ensure_resource_dir(os.path.join("uploads", "images", "conv_mm"))
+        image_path = os.path.join(image_dir, "shot.png")
+        with open(image_path, "wb") as file_obj:
+            file_obj.write(b"\x89PNG\r\n\x1a\nfake")
+
+        fake_vl = CompatibleFallbackChatModel(
+            api_key="sk-test",
+            base_url="https://example.invalid/v1",
+            model="qwen4-35b-a3b",
+        )
+        captured = []
+
+        def fake_invoke(messages):
+            captured.append(messages)
+            return AIMessage(content="识别成功")
+
+        self.service.vl_llm = fake_vl
+        self.service.multimodal_system_prompt = "系统提示"
+        with patch.object(CompatibleFallbackChatModel, "invoke", side_effect=fake_invoke):
+            out = self.service._invoke_multimodal(
+                history=[],
+                context="",
+                query="这是什么",
+                image_urls=["/conversation/image/conv_mm/shot.png"],
+            )
+
+        self.assertEqual(out, "识别成功")
+        self.assertEqual(len(captured), 1)
+        msgs = captured[0]
+        self.assertEqual(msgs[0].content, "系统提示")
+        self.assertEqual(msgs[-1].content[0]["type"], "image_url")
+        self.assertTrue(msgs[-1].content[0]["image_url"]["url"].startswith("data:image/png;base64,"))
+        self.assertEqual(msgs[-1].content[1]["type"], "text")
+
 
 if __name__ == "__main__":
     unittest.main()

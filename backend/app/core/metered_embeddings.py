@@ -22,6 +22,7 @@ from typing import Any, List
 
 from langchain_core.embeddings import Embeddings
 
+from app.core.config import settings
 from app.core.embedding_usage import record_embedding_usage
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ class MeteredDashScopeEmbeddings(Embeddings):
 
     def __init__(
         self,
-        model: str = "text-embedding-v3",
+        model: str | None = None,
         *,
         batch_size: int = DEFAULT_BATCH_SIZE,
         max_retries: int = 2,
@@ -53,9 +54,10 @@ class MeteredDashScopeEmbeddings(Embeddings):
         caller: Any = None,
         api_key: str | None = None,
     ) -> None:
-        self.model = model
+        resolved_model = (model or settings.embedding_model or "qwen3.7-text-embedding-flash").strip()
+        self.model = resolved_model
         effective_batch_size = max(1, int(batch_size))
-        if model == "text-embedding-v3" and effective_batch_size > _V3_MAX_BATCH_SIZE:
+        if resolved_model == "text-embedding-v3" and effective_batch_size > _V3_MAX_BATCH_SIZE:
             logger.warning(
                 "text-embedding-v3 batch_size=%s 超过单次请求上限，本次钳制为 %s",
                 effective_batch_size,

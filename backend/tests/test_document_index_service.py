@@ -49,7 +49,8 @@ class FakeConversationDb:
 
 
 class DocumentIndexServiceTest(unittest.TestCase):
-    def test_get_context_falls_back_to_similarity_when_threshold_returns_nothing(self):
+    def test_get_context_uses_direct_similarity_by_default(self):
+        """默认 conversation_vector_score_threshold=0.0 时直出相似度 top-k，避免重复 embed_query。"""
         service = DocumentIndexService()
         conversation_db = FakeConversationDb(
             threshold_docs=[],
@@ -59,6 +60,28 @@ class DocumentIndexServiceTest(unittest.TestCase):
         service._load_public_retriever = lambda: None
 
         context = service.get_context("conv_1", "test.txt里面有什么")
+
+        self.assertIn("test.txt里面有说明", context)
+        self.assertIn("用户上传的文档", context)
+        self.assertEqual(
+            conversation_db.calls,
+            [("similarity", {"k": 8})],
+        )
+
+    def test_get_context_falls_back_to_similarity_when_threshold_returns_nothing(self):
+        """显式配置正门槛时保持两级「阈值检索 + 相似度兜底」行为。"""
+        from app.core.config import settings
+
+        service = DocumentIndexService()
+        conversation_db = FakeConversationDb(
+            threshold_docs=[],
+            fallback_docs=[SimpleNamespace(page_content="test.txt里面有说明")],
+        )
+        service._load_conversation_db = lambda conversation_id: conversation_db
+        service._load_public_retriever = lambda: None
+
+        with patch.object(settings, "conversation_vector_score_threshold", 0.35):
+            context = service.get_context("conv_1", "test.txt里面有什么")
 
         # 上下文现在按来源分区：用户文档要带"事实来源"标题，和内置知识库区分开
         self.assertIn("test.txt里面有说明", context)
