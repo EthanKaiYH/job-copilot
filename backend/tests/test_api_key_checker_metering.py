@@ -86,7 +86,7 @@ def test_check_all_success_uses_explicit_key_and_records_each_call(monkeypatch):
     assert multimodal_calls[0]["api_key"] == key
     assert multimodal_calls[0]["model"] == "qwen-vl-test"
     assert len(embedding_rows) == 1
-    assert embedding_rows[0]["model"] == "text-embedding-v3"
+    assert embedding_rows[0]["model"] == settings.embedding_model
     assert embedding_rows[0]["text_type"] == "query"
     assert embedding_rows[0]["texts_count"] == 1
     assert embedding_rows[0]["tokens"] == 3

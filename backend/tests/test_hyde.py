@@ -113,7 +113,7 @@ class VectorChannelHydeTest(unittest.TestCase):
         ) as mock_factory:
             docs = self.service._search_conversation_docs(db, "原始问题", limit=4)
         self.assertEqual([d.page_content for d in docs], ["向量分片"])
-        self.assertEqual(db.threshold.queries, ["原始问题"])
+        self.assertEqual(db.fallback.queries, ["原始问题"])
         mock_factory.assert_not_called()
 
     def test_enabled_vector_channel_receives_query_plus_hypothesis(self):
@@ -123,7 +123,7 @@ class VectorChannelHydeTest(unittest.TestCase):
             "app.core.llm_factory.build_chat_llm", return_value=llm
         ):
             self.service._search_conversation_docs(db, "什么是 RAG？", limit=4)
-        self.assertEqual(db.threshold.queries, ["什么是 RAG？\n假想答案。"])
+        self.assertEqual(db.fallback.queries, ["什么是 RAG？\n假想答案。"])
 
     def test_enabled_llm_failure_falls_back_to_original_query(self):
         db = _CapturingDB(docs=self.docs)
@@ -136,7 +136,7 @@ class VectorChannelHydeTest(unittest.TestCase):
             "app.core.llm_factory.build_chat_llm", return_value=llm
         ), self.assertLogs("app.services.document_index_service", level="WARNING"):
             self.service._search_conversation_docs(db, "原始问题", limit=4)
-        self.assertEqual(db.threshold.queries, ["原始问题"])
+        self.assertEqual(db.fallback.queries, ["原始问题"])
 
     def test_enabled_bm25_and_rerank_receive_original_query(self):
         db = _CapturingDB(docs=self.docs)
@@ -154,7 +154,7 @@ class VectorChannelHydeTest(unittest.TestCase):
         ):
             merged = self.service._hybrid_retrieve(db, "conv_1", "原始问题", limit=4)
         # 向量通道拿到「问题 + 假想答案」，BM25 通道拿到原 query
-        self.assertEqual(db.threshold.queries, ["原始问题\n假想答案。"])
+        self.assertEqual(db.fallback.queries, ["原始问题\n假想答案。"])
         self.assertEqual(bm25_queries, ["原始问题"])
         self.assertEqual(
             sorted(d.page_content for d in merged), ["BM25 分片", "向量分片"]

@@ -56,9 +56,11 @@ DEFAULT_HEADER = """\
 #
 # 「可更换的模型」清单见 backend/app/core/config.py :: SELECTABLE_LLM_MODELS
 # （换主模型改 LLM_MODEL，换小模型改 LLM_SMALL_MODEL，无需改代码）。
-# 当前可选：qwen3.8-flash（默认主模型）/ qwen3.7-flash（默认小模型）/
-# qwen3.8-omni-flash / deepseek-v4.1-flash；均走百炼 OpenAI 兼容模式端点。
+# 当前可选：qwen4-35b-a3b（默认主模型与视觉模型）/ qwen3.7-flash（默认小模型）/
+# deepseek-v4.1-flash-1214（普通用户可选）/ kimi/kimi-k3.2-flash（仅管理员可选）；
+# 均走百炼 OpenAI 兼容模式端点。
 # 对普通用户额外开放：xing4.1-preview（中国电信天翼，TELEAI_*，1M 上下文 / 128k 输出）。
+# 2026-12-31 起：qwen3.8-flash / qwen3.8-omni-flash 已移除；
 # 2026-12-22 起：偏贵的 qwen3.8-max / qwen3.8-2.4t-a95b / kimi-k3 / qwen-plus 已移除；
 # 腾讯 TokenHub 与 AutoClaw 本地桥的模型清单已清空（对应配置项仍保留但默认为空）。
 """

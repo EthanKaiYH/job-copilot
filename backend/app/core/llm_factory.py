@@ -72,11 +72,14 @@ OpenAI 兼容端点。与腾讯/ AutoClaw 同构：换 base_url 与 api_key、�
 
 from __future__ import annotations
 
+import base64
 import logging
+import mimetypes
 import os
 import time
 from contextvars import ContextVar, copy_context
 from functools import lru_cache
+from pathlib import Path
 from threading import Lock
 from typing import Any, Iterator, List, Optional
 
@@ -99,6 +102,8 @@ logger = logging.getLogger(__name__)
 _QUOTA_ERROR_MARKERS = (
     "AllocationQuota",  # 免费额度用完即停（AllocationQuota.FreeTierOnly）
     "FreeTierOnly",
+    "Free quota exhausted",  # 百炼 OpenAI 兼容模式 403 免费额度耗尽文案
+    "insufficient_quota",  # OpenAI 兼容模式 403/429 额度耗尽错误码
     "Arrearage",  # 欠费
     "QuotaExhausted",
     "InvalidApiKey",  # Key 失效/未开通该模型
@@ -175,8 +180,8 @@ def resolve_model_provider(model: str) -> str:
 def _thinking_supported(model: str) -> bool:
     """该模型是否接受「关思考」参数。
 
-    - 百炼兼容端点：只有 qwen3 系列认 enable_thinking；降级链上还有
-      deepseek-* / kimi-* / qwen-plus，给它们传未知参数有 400 风险。
+    - 百炼兼容端点：qwen3 / qwen4 系列与 deepseek-v4.1-flash-1214（2026-12-31 实测）
+      认 enable_thinking；降级链上其他第三方/老模型传未知参数有 400 风险。
     - 腾讯通道：只有白名单里的模型认 thinking={"type":"disabled"}，
       其余（glm-5.3-flash / minimax-m3.1-flash）传了会被忽略或直接 400。
     - 天翼 TeleAI：现行模型 xing4.1-preview 认 thinking={"type":"disabled"}
@@ -191,7 +196,56 @@ def _thinking_supported(model: str) -> bool:
         return model in set(settings.tencent_thinking_disabled_models)
     if _is_teleai_model(model):
         return True
-    return model.startswith("qwen3")
+    return model.startswith(("qwen3", "qwen4")) or model == "deepseek-v4.1-flash-1214"
+
+
+def is_compatible_chat_llm(llm: Any) -> bool:
+    """该客户端是否走 OpenAI 兼容协议（ChatOpenAI），用于区分多模态消息格式。"""
+    return isinstance(llm, ChatOpenAI)
+
+
+def _encode_image_data_url(image_path: str) -> str:
+    """把本地图片路径编码为 OpenAI 兼容接口接受的 data URI；已是 URL 则原样返回。"""
+    if image_path.startswith(("http://", "https://", "data:")):
+        return image_path
+    mime, _ = mimetypes.guess_type(image_path)
+    if not mime or not mime.startswith("image/"):
+        mime = "image/png"
+    raw = Path(image_path).read_bytes()
+    b64 = base64.b64encode(raw).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def build_multimodal_content_parts(
+    image_paths: list[str],
+    text: str | None = None,
+    *,
+    compatible_mode: bool = False,
+) -> list[dict[str, Any]]:
+    """按客户端协议拼装多模态消息块。
+
+    - OpenAI 兼容模式（如 qwen4-35b-a3b 走 /compatible-mode/v1）：
+      图片走 `{"type": "image_url", "image_url": {"url": "data:<mime>;base64,..."}}`，
+      文本走 `{"type": "text", "text": "..."}`；
+    - 原生 ChatTongyi（老 qwen-vl 系列）：沿用 DashScope SDK 的 `{"image": path}` / `{"text": "..."}`。
+    """
+    parts: list[dict[str, Any]] = []
+    for path in image_paths:
+        if compatible_mode:
+            parts.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": _encode_image_data_url(path)},
+                }
+            )
+        else:
+            parts.append({"image": path})
+    if text:
+        if compatible_mode:
+            parts.append({"type": "text", "text": text})
+        else:
+            parts.append({"text": text})
+    return parts
 
 
 def _thinking_extra_body(model: str, thinking: Optional[bool]) -> Optional[dict]:

@@ -605,9 +605,11 @@ class BuiltinKnowledgeService:
         embeddings = self._ensure_embeddings()
         db = FAISS.from_texts(texts, embeddings, metadatas=metadatas)
         index_dir = self._get_index_dir()
-        import os
         os.makedirs(index_dir, exist_ok=True)
         save_trusted_index(db, index_dir)
+        meta_path = os.path.join(index_dir, "embedding_meta.json")
+        with open(meta_path, "w", encoding="utf-8") as meta_file:
+            json.dump({"embedding_model": settings.embedding_model}, meta_file, ensure_ascii=False)
         self._db = db
         self._kb_bm25 = None  # 语料已变，BM25 缓存失效
 
@@ -962,11 +964,22 @@ class BuiltinKnowledgeService:
                 "synced": False,
             }
         indexed_count = len(db.docstore._dict)
+        model_matched = True
+        meta_path = os.path.join(index_dir, "embedding_meta.json")
+        if os.path.isfile(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as meta_file:
+                    meta = json.load(meta_file)
+                recorded_model = meta.get("embedding_model")
+                if recorded_model and recorded_model != settings.embedding_model:
+                    model_matched = False
+            except Exception:
+                model_matched = False
         return {
             "index_exists": True,
             "indexed_count": indexed_count,
             "corpus_count": corpus_count,
-            "synced": indexed_count == corpus_count,
+            "synced": indexed_count == corpus_count and model_matched,
         }
 
     def _persist_entry(
@@ -1184,7 +1197,7 @@ class BuiltinKnowledgeService:
             # 建索引/检索的 embedding 消耗就永远算不出来（见 core/metered_embeddings.py）
             from app.core.metered_embeddings import MeteredDashScopeEmbeddings
 
-            self._embeddings = MeteredDashScopeEmbeddings(model="text-embedding-v3")
+            self._embeddings = MeteredDashScopeEmbeddings(model=settings.embedding_model)
         return self._embeddings
 
     def _load_db(self):

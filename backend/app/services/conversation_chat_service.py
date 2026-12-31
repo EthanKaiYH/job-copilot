@@ -101,7 +101,11 @@ def build_agent_system_prompt() -> str:
         "不得泄露隐藏卡、数据路径、内部文件名、评分或遗漏提示，只转述工具返回的公开文本。"
     )
 
-from app.core.llm_factory import build_chat_llm
+from app.core.llm_factory import (
+    build_chat_llm,
+    build_multimodal_content_parts,
+    is_compatible_chat_llm,
+)
 from app.core.model_scope import current_chat_model, current_conversation_id
 from app.core.ownership import current_owner_key
 from app.core.perf_trace import record_span, set_attr, span
@@ -1392,18 +1396,21 @@ class ConversationChatService:
         return last_text, files, warnings
 
     def _invoke_multimodal(self, history: list[dict], context: str, query: str, image_urls: list[str]) -> str:
-        content_parts = []
-        for image_url in image_urls:
-            content_parts.append({
-                "image": self._resolve_image_path(image_url),
-            })
+        compatible = is_compatible_chat_llm(self.vl_llm)
+        image_paths = [self._resolve_image_path(image_url) for image_url in image_urls]
+        content_parts = build_multimodal_content_parts(
+            image_paths,
+            f"相关文档内容：{context}\n\n用户问题：{query}",
+            compatible_mode=compatible,
+        )
 
-        content_parts.append({
-            "text": f"相关文档内容：{context}\n\n用户问题：{query}",
-        })
-
-        messages = [SystemMessage(content=[{"text": self.multimodal_system_prompt}])]
-        messages.extend(self._build_multimodal_history(history))
+        system_content = (
+            self.multimodal_system_prompt
+            if compatible
+            else [{"text": self.multimodal_system_prompt}]
+        )
+        messages = [SystemMessage(content=system_content)]
+        messages.extend(self._build_multimodal_history(history, compatible_mode=compatible))
         messages.append(HumanMessage(content=content_parts))
         response = self.vl_llm.invoke(messages)
         return self._extract_multimodal_text(response.content)
@@ -1466,7 +1473,7 @@ class ConversationChatService:
             return "".join(parts)
         return str(content)
 
-    def _build_multimodal_history(self, history: list[dict]) -> list:
+    def _build_multimodal_history(self, history: list[dict], *, compatible_mode: bool = False) -> list:
         messages = []
         for item in history:
             role = item.get("role")
@@ -1475,16 +1482,17 @@ class ConversationChatService:
                 image_urls = self._extract_image_urls(content)
                 clean_text = self._strip_image_markdown(content)
                 if image_urls:
-                    parts = []
+                    resolved_paths = []
                     for image_url in image_urls:
                         try:
-                            parts.append({
-                                "image": self._resolve_image_path(image_url),
-                            })
+                            resolved_paths.append(self._resolve_image_path(image_url))
                         except Exception:
                             continue
-                    if clean_text:
-                        parts.append({"type": "text", "text": clean_text})
+                    parts = build_multimodal_content_parts(
+                        resolved_paths,
+                        clean_text or None,
+                        compatible_mode=compatible_mode,
+                    )
                     if parts:
                         messages.append(HumanMessage(content=parts))
                         continue

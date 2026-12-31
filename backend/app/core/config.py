@@ -29,15 +29,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 # `InvalidParameter: url error`。因此下面 COMPATIBLE_MODE_MODELS 里的模型改走百炼
 # OpenAI 兼容模式（对老模型同样可用），由 llm_factory 按模型自动选择客户端。
 SELECTABLE_LLM_MODELS: list[str] = [
-    # 走 OpenAI 兼容模式的这一代新模型
-    "qwen3.8-flash",  # 0.8 / 2.7   最便宜，适合压缩/校验/重排等高频任务
-    "qwen3.8-omni-flash",  # 价格未在 /api/v1/models 返回；全模态，2026-10-22 实测兼容模式可用
-    "qwen3.7-flash",  # 2026-10-22 加入：对普通用户开放
-    "deepseek-v4.1-flash",  # 1 / 4       第三方（DeepSeek），1M 上下文，性价比高
-    # 2026-12-22 按产品要求移除偏贵模型：qwen3.8-max / qwen3.8-2.4t-a95b / kimi-k3 /
-    # qwen-plus（含原走 ChatTongyi 原生端点的老模型）。
-    # qwen-flash（1.2 / 12）已于 2026-10-22 免费额度耗尽，从清单移除；
-    # 换成 qwen3.8-flash + qwen3.8-omni-flash 两个模型（各自有独立免费额度）。
+    # 走 OpenAI 兼容模式的百炼模型（2026-12-31 更新）
+    "qwen4-35b-a3b",  # 0.4 / 2.4   主模型 + 视觉模型，1M 上下文，稀疏 MoE，含免费额度
+    "qwen3.7-flash",  # 0.2 / 0.8   小模型，适合压缩/校验/重排等高频任务
+    "deepseek-v4.1-flash-1214",  # 1.0 / 4.0  第三方（DeepSeek），1M 上下文，对普通用户开放
+    "kimi/kimi-k3.2-flash",  # 2.0 / 8.0  第三方直供（月之暗面），1M/1M，仅管理员可选（需在百炼控制台开通）
+    # 2026-12-31 移除已耗尽免费额度的 qwen3.8-flash / qwen3.8-omni-flash，
+    # 主模型与视觉模型统一迁至 qwen4-35b-a3b，DeepSeek 升级到 deepseek-v4.1-flash-1214。
+    # 2026-12-22 按产品要求移除偏贵模型：qwen3.8-max / qwen3.8-2.4t-a95b / kimi-k3 / qwen-plus。
 ]
 
 # —— 腾讯云 TokenHub（第二条 provider 通道，2026-11-18 接入）——
@@ -118,14 +117,14 @@ TELEAI_MODELS: list[str] = [
 # 与 SELECTABLE_LLM_MODELS 的交集即「新模型」；老模型留在 ChatTongyi 原生链路，
 # 避免无谓改动现网已验证的问答/流式路径。
 COMPATIBLE_MODE_MODELS: list[str] = [
+    "qwen4-35b-a3b",
+    "qwen4-max",
     "qwen3.8-max",
-    "qwen3.8-flash",
-    # 2026-10-22 实测：这个 ID 走原生端点会报 400 url error（ChatTongyi 白名单只认含 vl 的名字），
-    # 走兼容模式端点正常返回。它也不在 GET /api/v1/models 的返回里，所以不能只凭清单判断可用性。
-    "qwen3.8-omni-flash",
     "qwen3.8-2.4t-a95b",
     "qwen3.7-flash",
+    "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash",
+    "kimi/kimi-k3.2-flash",
     "kimi-k3",
 ]
 
@@ -146,8 +145,12 @@ class Settings(BaseSettings):
     dashscope_api_key: str = ""
     deepseek_api_key: str = ""
 
-    llm_model: str = "qwen3.8-flash"
-    multimodal_model: str = "qwen-vl-plus"
+    llm_model: str = "qwen4-35b-a3b"
+    multimodal_model: str = "qwen4-35b-a3b"
+    # 向量检索模型（2026-12-31 从 text-embedding-v3 升级为 qwen3.7-text-embedding-flash：
+    # 128K 上下文 / 1024 维 / 0.125 元每百万 tokens；eval_bench 主集纯向量 MRR 0.721 → 0.813，
+    # p=0.0050 显著提升；切换模型后须重建既有 FAISS 索引）。
+    embedding_model: str = "qwen3.7-text-embedding-flash"
 
     # 可更换的模型清单：换主模型/小模型时从这里挑，改 LLM_MODEL 即可，无需动代码。
     # 用 LLM_SELECTABLE_MODELS 可整体覆盖（JSON 数组），便于按免费额度余量临时收敛候选集。
@@ -210,9 +213,9 @@ class Settings(BaseSettings):
     # 顺序为便宜 → 贵，新老两代混排（每个模型各有独立免费额度，链越长可白嫖的容量越大）：
     # 主模型若走原生端点，链上这一代新模型会被工厂自动剔除（原生端点调不通它们）。
     llm_fallback_models: list[str] = [
-        "qwen3.8-flash",  # 0.8 / 2.7
-        "qwen3.8-omni-flash",  # 全模态，价未公示；2026-10-22 实测可用
-        "deepseek-v4.1-flash",  # 1 / 4
+        "qwen4-35b-a3b",  # 0.4 / 2.4，含免费额度
+        "qwen3.7-flash",  # 0.2 / 0.8，最低价兜底
+        "deepseek-v4.1-flash-1214",  # 1.0 / 4.0，三方备份
     ]
 
     # DashScope 默认超时 300 秒、ChatTongyi 默认 max_retries=10，
@@ -292,6 +295,11 @@ class Settings(BaseSettings):
 
     conversation_index_chunk_size: int = 700
     conversation_index_chunk_overlap: int = 120
+    # 会话文档向量召回门槛：0.0 = 直接按相似度取 top-(limit*2) 进入混合重排
+    # （2026-12-31 实测 qwen3.7-text-embedding-flash 下旧门槛 0.35 会让 72.3% 的查询
+    # 触发二次兜底 embed_query 并在部分命中时截断候选池；置 0 后候选池 R@8 0.955 → 0.980
+    # 且零重复调用。设为 >0 可恢复两级「阈值检索 + 相似度兜底」行为）。
+    conversation_vector_score_threshold: float = 0.0
 
     # 公共索引兜底（ISSUE-17B）：resources/faiss_index/ 是历史原型遗留的电商演示数据
     # （metadata 里还是旧机器路径），当前没有任何代码写它，只在会话检索无命中时被
@@ -338,27 +346,30 @@ class Settings(BaseSettings):
     # 入选保持"弱相关不注入"：向量分 ≥ 主门槛，或（向量分 ≥ 下限且在 BM25 top-k 内）。
     # 是否改默认由 W3-B 的知识库评测对照决定。
     kb_hybrid_enabled: bool = False
-    # BM25 命中条目允许其向量分低于主门槛，但不得低于此下限（仍要拦住完全无关条目）
-    kb_hybrid_vector_floor: float = 0.40
+    # BM25 命中条目允许其向量分低于主门槛，但不得低于此下限（2026-12-31 随
+    # qwen3.7-text-embedding-flash 重标定：无关查询最高仅 0.06，0.20 留足安全边距）
+    kb_hybrid_vector_floor: float = 0.20
 
-    # 检索重排策略：listwise | per_doc | rrf | off
-    # 实测（scripts/bench_rerank_v3.py，简历+电商混合文档、5 个 query）：
-    #   逐篇 per_doc 21.4s / 批量打分 9.7s / listwise 3.7s（5.8x，Top-4 重合 0.71）
-    # rrf 虽零耗时但 Top-4 重合仅 0.14~0.33——BM25 按字切分导致召回质量差，
-    # 而 RRF 不看 query-doc 语义，故只作 LLM 失败时的降级路径。
-    rerank_strategy: str = "listwise"
+    # 检索重排策略：dashscope | listwise | per_doc | rrf | off
+    # 2026-12-31 实测（eval_bench 101 查询，limit=4，同候选池）：
+    #   dashscope（qwen3.7-text-rerank 传全文分片）：MRR 0.955（配新向量 0.969）、P50 176ms、0 降级；
+    #   listwise（qwen3.7-flash / qwen4-35b-a3b / deepseek-v4.1-flash-1214）：MRR 0.855~0.862、P50 405~494ms；
+    #   rrf（零 API 兜底）：MRR 0.787、P50 1ms。
+    # 默认改走 dashscope 专用重排模型，失败自动降级 RRF。
+    rerank_strategy: str = "dashscope"
+    rerank_model: str = "qwen3.7-text-rerank"
     llm_rerank_max_docs: int = 10
     llm_rerank_char_limit: int = 300
     rerank_rrf_k: int = 60
 
     # 内置知识库（通用求职知识）的注入门槛。
     # 它和用户上传的文档性质不同：前者是"方法参考"，后者才是"候选人的真实经历"，
-    # 混在一起会让模型把通用知识当成用户经历写进简历（2026-10-22 实测：生成的简历里
-    # 出现了用户从未提供过的「企业级 AI 智能问答平台」）。
-    # 实测「介绍本 Job Copilot 项目」这类完全无关的 query 也能命中 0.33~0.34 分，
-    # 所以 0.3 的旧阈值形同虚设；0.55 能把这类弱相关条目挡掉。
+    # 混在一起会让模型把通用知识当成用户经历写进简历。
+    # 2026-12-31 随 qwen3.7-text-embedding-flash 重标定（eval_bench/kb 36 正例 + 8 无关负例）：
+    #   无关查询最高分仅 0.0605（「介绍本 Job Copilot 项目」=-0.0403），知识库内无关条目 P95=0.249；
+    #   旧门槛 0.55 下无结果率 77.8% / MRR 0.222，调至 0.30 后 MRR 0.708 / R@2 0.722 / 负例误报 0/8。
     builtin_kb_enabled: bool = True
-    builtin_kb_score_threshold: float = 0.55
+    builtin_kb_score_threshold: float = 0.30
     builtin_kb_top_k: int = 2
     # 命中该词的任务视为"写简历/改简历"，此时不再注入任何内置知识库条目
     builtin_kb_resume_block_keywords: str = "简历,履历,resume"

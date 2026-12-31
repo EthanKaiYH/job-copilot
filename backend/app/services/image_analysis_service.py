@@ -4,7 +4,11 @@ import logging
 from dataclasses import dataclass
 
 from langchain_community.chat_models import ChatTongyi
-from app.core.llm_factory import build_chat_llm
+from app.core.llm_factory import (
+    build_chat_llm,
+    build_multimodal_content_parts,
+    is_compatible_chat_llm,
+)
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.core.config import settings
@@ -42,10 +46,11 @@ class ImageAnalysisService:
             raise ValueError("图片路径不能为空")
 
         llm = self._ensure_vl_llm()
-        content_parts = [
-            {"image": image_path},
-            {"text": "请从这张招聘截图中提取完整的职位描述（JD）文本。"},
-        ]
+        content_parts = build_multimodal_content_parts(
+            [image_path],
+            "请从这张招聘截图中提取完整的职位描述（JD）文本。",
+            compatible_mode=is_compatible_chat_llm(llm),
+        )
 
         messages = [
             SystemMessage(content=SCREENSHOT_JD_SYSTEM_PROMPT),
@@ -61,6 +66,7 @@ class ImageAnalysisService:
                 model=settings.multimodal_model,
                 temperature=0.3,
                 top_p=0.7,
+                enable_thinking=False,
             )
         return self._vl_llm
 

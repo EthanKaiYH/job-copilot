@@ -38,8 +38,8 @@ DOCS = [
     _doc("突发流量 限流 削峰 QPS 保护", "限流削峰", "python_backend"),
     _doc("Redis 缓存与突发流量保护", "Redis 基础", "database"),
 ]
-# 向量路固定返回：A 强相关 0.90；B 中间 0.45（≥ floor、< 主门槛）；C 弱 0.30（< floor）
-PAIRS = [(DOCS[0], 0.90), (DOCS[1], 0.45), (DOCS[2], 0.30)]
+# 向量路固定返回：A 强相关 0.90；B 中间 0.25（≥ floor 0.20、< 主门槛 0.30）；C 弱 0.10（< floor）
+PAIRS = [(DOCS[0], 0.90), (DOCS[1], 0.25), (DOCS[2], 0.10)]
 
 
 def _service(pairs=PAIRS) -> BuiltinKnowledgeService:
@@ -71,7 +71,7 @@ def test_flag_off_matches_legacy_vector_only():
 
 
 def test_hybrid_admits_bm25_hit_with_mid_vector_score_and_blocks_weak():
-    """开关开：B（向量 0.45 ≥ floor 且 BM25 top-k）被放行；C（向量 0.30 < floor）被拦；
+    """开关开：B（向量 0.25 ≥ floor 0.20 且 BM25 top-k）被放行；C（向量 0.10 < floor）被拦；
     入选条目按 RRF 融合排序，score 仍返回向量分。"""
     service = _service()
     with pytest.MonkeyPatch.context() as mp:
@@ -79,7 +79,7 @@ def test_hybrid_admits_bm25_hit_with_mid_vector_score_and_blocks_weak():
         results = service.retrieve("突发流量", k=3)
     # B：BM25 第 1 + 向量第 2 → 融合分最高排前；A：仅向量路 → 排后；C：< floor 被拦
     assert [r["title"] for r in results] == ["限流削峰", "RAG 基础"]
-    assert results[0]["score"] == pytest.approx(0.45, abs=1e-3)
+    assert results[0]["score"] == pytest.approx(0.25, abs=1e-3)
     assert results[1]["score"] == pytest.approx(0.9, abs=1e-3)
 
 

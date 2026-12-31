@@ -109,10 +109,10 @@ class FakeDb:
 
 class BuiltinKnowledgeThresholdTest(unittest.TestCase):
     def test_weak_hits_are_dropped_and_score_is_real(self):
-        """0.34 这类弱相关条目要被默认门槛挡掉，且返回的 score 是真实值（不再是恒为 0）。"""
+        """低于默认门槛（0.30）的弱相关条目要被挡掉，且返回的 score 是真实值（不再是恒为 0）。"""
         service = BuiltinKnowledgeService()
         service._load_db = lambda: FakeDb([
-            (_doc("弱相关：Flask 项目结构", title="Flask 项目结构模式"), 0.337),
+            (_doc("弱相关：Flask 项目结构", title="Flask 项目结构模式"), 0.15),
             (_doc("强相关：RAG 检索增强生成", title="RAG 基础"), 0.82),
         ])
 
@@ -125,11 +125,11 @@ class BuiltinKnowledgeThresholdTest(unittest.TestCase):
         """用户主动搜知识库时可放宽门槛。"""
         service = BuiltinKnowledgeService()
         service._load_db = lambda: FakeDb([
-            (_doc("弱相关：Flask 项目结构", title="Flask 项目结构模式"), 0.337),
+            (_doc("弱相关：Flask 项目结构", title="Flask 项目结构模式"), 0.15),
         ])
 
         self.assertEqual(service.retrieve("面试", k=1), [])
-        relaxed = service.retrieve("面试", k=1, score_threshold=0.3)
+        relaxed = service.retrieve("面试", k=1, score_threshold=0.1)
         self.assertEqual(len(relaxed), 1)
 
     def test_retrieve_failure_does_not_raise(self):
