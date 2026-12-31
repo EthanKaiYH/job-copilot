@@ -1,154 +1,281 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, reactive, watch } from 'vue'
+import { notifyError } from '../../api'
+import { useConversationStore } from '../../stores/conversation'
+import { useInterviewStore } from '../../stores/interview'
+import { useAnalysisStore } from '../../stores/analysis'
+import { useRewriteStore } from '../../stores/rewrite'
+import { useResumeGenStore } from '../../stores/resumeGen'
+import { useUiStore } from '../../stores/ui'
 import AppIcon from '../shell/AppIcon.vue'
 
-// 双栏交互式工作台预览：严格对齐参考图的示例内容（字节跳动 · 资深产品经理）。
-// 左侧能力映射 / 右侧简历 Before-After / 底部 RAG 来源 Chips 可点击查看摘录。
-const capabilities = [
-  { label: '技术理解', value: 76, tone: 'strong' },
-  { label: '业务架构', value: 90, tone: 'strong' },
-  { label: '增长策略', value: 84, tone: 'strong' },
-  { label: '出海经验', value: 46, tone: 'gap' },
+const conv = useConversationStore()
+const interview = useInterviewStore()
+const analysis = useAnalysisStore()
+const rewrite = useRewriteStore()
+const resumeGen = useResumeGenStore()
+const ui = useUiStore()
+
+const DIRECTION_LABEL = {
+  general: '通用方向',
+  python_backend: 'Python 后端',
+  agent_ai: 'Agent / AI 应用',
+}
+
+const GROUPS = [
+  { key: 'iv', icon: 'target', label: '面试' },
+  { key: 'an', icon: 'chart', label: 'JD 分析' },
+  { key: 'rw', icon: 'pen', label: '项目优化' },
+  { key: 'rg', icon: 'file', label: '简历' },
 ]
 
-const sources = [
-  {
-    key: 'jd',
-    icon: 'search',
-    label: '来源：目标 JD 核心诉求',
-    detail:
-      '目标 JD 明确要求：5 年以上产品经验，具备业务架构、数据驱动与增长策略能力，有跨团队协同落地经验；国际化 / 出海经历为加分项。',
-  },
-  {
-    key: 'exp',
-    icon: 'file',
-    label: '来源：个人历史项目经验',
-    detail:
-      '个人历史项目经历已体现：电商增长方向的核心业务重构、需求迭代与留存提升；可进一步补充可量化的业务指标。',
-  },
-  {
-    key: 'bench',
-    icon: 'chart',
-    label: '行业基准数据参考',
-    detail:
-      '行业基准：同岗位简历中，带量化结果的表述初筛通过率更高；DAU、次周留存率与迭代周期是常见的高价值指标。',
-  },
-  {
-    key: 'strategy',
-    icon: 'target',
-    label: '优化策略：强化商业变现描述',
-    detail:
-      '优化策略：将「负责 / 跟进」类职责描述改写为「主导 + 动作 + 量化结果」的 STAR 表达，并强化商业变现与国际化相关关键词。',
-  },
-]
+// 读取后端预置演示会话：同时兼容访客（readonly=true）与管理员（owner_key='demo'）
+const demoConversations = computed(() =>
+  (conv.conversations || []).filter((c) => c.owner_key === 'demo' || c.readonly)
+)
 
-// 默认不展开摘录，保持与参考图一致的安静底栏；点击 chip 高亮并查看来源摘录
-const activeKey = ref('')
-const activeSource = computed(() => sources.find((s) => s.key === activeKey.value) || null)
+const expandedMap = reactive({})
 
-function pickSource(key) {
-  activeKey.value = activeKey.value === key ? '' : key
+function groupCount(c, key) {
+  if (key === 'iv') return c.interview_count || 0
+  if (key === 'an') return c.analysis_count || 0
+  if (key === 'rw') return c.rewrite_count || 0
+  return c.resume_count || 0
+}
+
+function totalCount(c) {
+  return GROUPS.reduce((sum, g) => sum + groupCount(c, g.key), 0)
+}
+
+function visibleGroups(c) {
+  return GROUPS.filter((g) => groupCount(c, g.key) > 0)
+}
+
+function loadChildren(c) {
+  const cid = c.conversation_id
+  if (groupCount(c, 'iv')) interview.loadSessions(cid)
+  if (groupCount(c, 'an')) analysis.loadList(cid)
+  if (groupCount(c, 'rw')) rewrite.loadList(cid)
+  if (groupCount(c, 'rg')) resumeGen.loadList(cid)
+}
+
+function isExpanded(c) {
+  return Boolean(expandedMap[c.conversation_id])
+}
+
+function toggleExpand(c) {
+  const cid = c.conversation_id
+  const next = !expandedMap[cid]
+  expandedMap[cid] = next
+  if (next) loadChildren(c)
+}
+
+// 列表到位后默认展开前 2 条带子记录的演示会话，并懒加载对应的真实子记录
+watch(
+  demoConversations,
+  (list) => {
+    list.forEach((c, idx) => {
+      const cid = c.conversation_id
+      if (expandedMap[cid] === undefined) {
+        expandedMap[cid] = totalCount(c) > 0 && idx < 2
+      }
+      if (expandedMap[cid]) loadChildren(c)
+    })
+  },
+  { immediate: true }
+)
+
+function fmtShort(ts) {
+  return (ts || '').replace('T', ' ').slice(5, 16)
+}
+
+async function openConversation(c) {
+  try {
+    await conv.select(c.conversation_id)
+    ui.goTab('rag')
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+async function openInterview(c, node) {
+  try {
+    await interview.openNode(c.conversation_id, node)
+    ui.setTab('interview')
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+async function openAnalysis(c, node) {
+  try {
+    await analysis.openNode(c.conversation_id, node)
+    ui.setTab('jd')
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+async function openRewrite(c, node) {
+  try {
+    await rewrite.openNode(c.conversation_id, node)
+    ui.setTab('resume')
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+function openResume(c, node) {
+  conv.selectNode('resume', c.conversation_id, node.generation_id)
+  ui.setTab('resume')
 }
 </script>
 
 <template>
-  <section class="preview-card" aria-label="工作台预览">
-    <header class="preview-head">
-      <div>
-        <h2 class="preview-title">工作台预览 · 字节跳动 - 资深产品经理（核心匹配分析）</h2>
-        <p class="preview-sub">分析基准：目标岗位 JD · 推荐等级：高度匹配</p>
+  <section v-if="demoConversations.length" class="demo-section" aria-label="演示对话">
+    <div class="demo-section-head">
+      <div class="demo-section-title-row">
+        <span class="demo-section-title">演示对话</span>
+        <span class="demo-section-sub">打开真实预置会话，直接查看完整对话、JD 分析报告与模拟面试回放</span>
       </div>
-      <span class="match-badge">
-        <AppIcon name="target" :size="14" :stroke-width="1.6" />
-        岗位匹配度 86%
-      </span>
-    </header>
-
-    <div class="preview-grid">
-      <!-- 左栏：岗位要求与能力映射 -->
-      <div class="preview-col">
-        <h3 class="preview-col-title">岗位要求与能力映射</h3>
-        <p class="preview-label">硬性技能 &amp; 拥有技能</p>
-        <div class="skill-tags">
-          <span class="skill-tag">业务架构</span>
-          <span class="skill-tag">数据驱动</span>
-          <span class="skill-tag">增长策略</span>
-          <span class="skill-tag">跨团队协同</span>
-        </div>
-
-        <p class="preview-label">加分项 &amp; 能力映射</p>
-        <div class="mapping-grid">
-          <ul class="check-list">
-            <li class="check-item is-ok">
-              <AppIcon name="check" :size="13" class="check-mark" />
-              <span>核心经验对齐（5年+产品管理经验）</span>
-            </li>
-            <li class="check-item is-ok">
-              <AppIcon name="check" :size="13" class="check-mark" />
-              <span>业务场景契合（电商/增长方向）</span>
-            </li>
-            <li class="check-item is-gap">
-              <AppIcon name="warning" :size="13" class="check-mark" />
-              <span>商业化表达（国际化/出海背景较弱）</span>
-            </li>
-          </ul>
-
-          <div class="cap-bars" aria-label="能力雷达映射">
-            <p class="preview-label" style="margin-bottom: 2px">能力雷达映射：技术、业务、管理</p>
-            <div v-for="cap in capabilities" :key="cap.label" class="cap-bar-row">
-              <span>{{ cap.label }}</span>
-              <span class="cap-track">
-                <span
-                  class="cap-fill"
-                  :class="cap.tone === 'gap' ? 'is-gap' : 'is-strong'"
-                  :style="{ width: cap.value + '%' }"
-                ></span>
-              </span>
-              <span class="cap-val">{{ cap.value }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 右栏：简历优化建议 Before & After -->
-      <div class="preview-col">
-        <h3 class="preview-col-title">简历优化建议 · Before &amp; After 对比</h3>
-        <div class="diff-stack">
-          <div class="diff-card diff-card--before">
-            <div class="diff-tag">修改前（简历原描述）</div>
-            <div class="diff-text">负责产品日常迭代，跟进需求开发，提升核心业务指标和留存。</div>
-            <div class="diff-note">问题：表述模糊，缺乏具体量化成果</div>
-          </div>
-          <div class="diff-card diff-card--after">
-            <div class="diff-tag">修改后（AI 优化建议）</div>
-            <div class="diff-text">
-              主导核心业务重构与增长策略，实现 DAU 提升 24%、次周留存率提升 11%，降低技术迭代周期 15%。
-            </div>
-            <div class="diff-checks">
-              <span>✓ 量化成果突出</span>
-              <span>✓ 关键词完美对齐</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <span class="demo-readonly-tip">只读示例 · 随时可新建自己的对话</span>
     </div>
 
-    <!-- 底部：RAG 事实依据 -->
-    <div class="preview-sources">
-      <button
-        v-for="s in sources"
-        :key="s.key"
-        class="source-chip"
-        :class="{ 'is-active': activeKey === s.key }"
-        :aria-pressed="activeKey === s.key"
-        @click="pickSource(s.key)"
-      >
-        <AppIcon :name="s.icon" :size="13" :stroke-width="1.6" />
-        {{ s.label }}
-      </button>
-    </div>
-    <div v-if="activeSource" class="source-excerpt">
-      <strong>{{ activeSource.label }}</strong> · {{ activeSource.detail }}
+    <div class="demo-card">
+      <div v-for="c in demoConversations" :key="c.conversation_id" class="demo-thread">
+        <div class="demo-thread-row" @click="openConversation(c)">
+          <button
+            v-if="totalCount(c)"
+            type="button"
+            class="demo-caret"
+            :class="{ open: isExpanded(c) }"
+            :title="isExpanded(c) ? '收起记录' : '展开记录'"
+            :aria-expanded="isExpanded(c)"
+            @click.stop="toggleExpand(c)"
+          >
+            <AppIcon name="chevronRight" :size="13" />
+          </button>
+          <span v-else class="demo-caret is-blank"></span>
+
+          <span class="demo-thread-icon">
+            <AppIcon name="sparkle" :size="15" />
+          </span>
+
+          <span class="demo-thread-main">
+            <span class="demo-thread-title-line">
+              <span class="demo-thread-title">{{ c.title }}</span>
+              <span class="demo-badge">演示</span>
+              <span v-if="totalCount(c) && !isExpanded(c)" class="demo-count-badge">{{ totalCount(c) }}</span>
+            </span>
+          </span>
+
+          <span class="demo-open-btn">
+            <span>查看对话</span>
+            <AppIcon name="arrowRight" :size="13" />
+          </span>
+        </div>
+
+        <!-- 展开子节点树：与左侧会话树保持一致的分组结构，支持一键直达各项真实产出 -->
+        <div v-if="isExpanded(c) && visibleGroups(c).length" class="demo-tree">
+          <div v-for="g in visibleGroups(c)" :key="g.key" class="demo-group">
+            <div class="demo-group-head">
+              <AppIcon :name="g.icon" :size="13" />
+              <span>{{ g.label }}</span>
+              <span class="demo-group-count">{{ groupCount(c, g.key) }}</span>
+            </div>
+
+            <!-- 面试 -->
+            <template v-if="g.key === 'iv'">
+              <div v-if="interview.loadingSessions[c.conversation_id]" class="demo-skel-row" aria-hidden="true"></div>
+              <div v-else class="demo-items">
+                <button
+                  v-for="s in interview.sessionsOf(c.conversation_id)"
+                  :key="s.session_id"
+                  type="button"
+                  class="demo-item"
+                  @click="openInterview(c, s)"
+                >
+                  <span class="demo-item-title">
+                    {{ DIRECTION_LABEL[s.direction] || s.direction }} · {{ s.round_count }} 轮
+                  </span>
+                  <span class="demo-item-meta">
+                    <span v-if="s.status === 'completed'" class="demo-score">
+                      {{ s.total_score == null ? '已结束' : `${s.total_score} 分` }}
+                    </span>
+                    <span v-else class="demo-live">进行中</span>
+                    <span class="demo-time">{{ fmtShort(s.updated_at) }}</span>
+                    <AppIcon name="arrowRight" :size="12" class="demo-item-arrow" />
+                  </span>
+                </button>
+              </div>
+            </template>
+
+            <!-- JD 分析 -->
+            <template v-else-if="g.key === 'an'">
+              <div v-if="analysis.loadingList[c.conversation_id]" class="demo-skel-row" aria-hidden="true"></div>
+              <div v-else class="demo-items">
+                <button
+                  v-for="a in analysis.listOf(c.conversation_id)"
+                  :key="a.id"
+                  type="button"
+                  class="demo-item"
+                  @click="openAnalysis(c, a)"
+                >
+                  <span class="demo-item-title">{{ a.job_role || '岗位未识别' }}</span>
+                  <span class="demo-item-meta">
+                    <span class="demo-score">{{ a.total_score == null ? '未评分' : `${a.total_score} 分` }}</span>
+                    <span class="demo-time">{{ fmtShort(a.created_at) }}</span>
+                    <AppIcon name="arrowRight" :size="12" class="demo-item-arrow" />
+                  </span>
+                </button>
+              </div>
+            </template>
+
+            <!-- 项目优化 -->
+            <template v-else-if="g.key === 'rw'">
+              <div v-if="rewrite.loadingList[c.conversation_id]" class="demo-skel-row" aria-hidden="true"></div>
+              <div v-else class="demo-items">
+                <button
+                  v-for="r in rewrite.listOf(c.conversation_id)"
+                  :key="r.rewrite_id"
+                  type="button"
+                  class="demo-item"
+                  @click="openRewrite(c, r)"
+                >
+                  <span class="demo-item-title">{{ r.original_preview || '项目优化记录' }}</span>
+                  <span class="demo-item-meta">
+                    <span class="demo-time">{{ fmtShort(r.created_at) }}</span>
+                    <AppIcon name="arrowRight" :size="12" class="demo-item-arrow" />
+                  </span>
+                </button>
+              </div>
+            </template>
+
+            <!-- 简历 -->
+            <template v-else>
+              <div v-if="resumeGen.loadingLists[c.conversation_id]" class="demo-skel-row" aria-hidden="true"></div>
+              <div v-else class="demo-items">
+                <button
+                  v-for="r in resumeGen.listOf(c.conversation_id)"
+                  :key="r.generation_id"
+                  type="button"
+                  class="demo-item"
+                  @click="openResume(c, r)"
+                >
+                  <span class="demo-item-title">{{ r.target_role || '简历' }} · 第 {{ r.version }} 版</span>
+                  <span class="demo-item-meta">
+                    <span v-if="r.warnings_count || r.missing_count" class="demo-score">
+                      {{ r.warnings_count + r.missing_count }} 处待核对
+                    </span>
+                    <span class="demo-time">{{ fmtShort(r.created_at) }}</span>
+                    <AppIcon name="arrowRight" :size="12" class="demo-item-arrow" />
+                  </span>
+                </button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 </template>

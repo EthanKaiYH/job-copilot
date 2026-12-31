@@ -1,7 +1,6 @@
 <script setup>
 import { useUiStore } from '../../stores/ui'
 import { notifyError } from '../../api'
-import { openStartDialog } from '../../utils/startDialog'
 import AppIcon from './AppIcon.vue'
 import SidebarFooter from './SidebarFooter.vue'
 import ConversationList from '../sidebar/ConversationList.vue'
@@ -28,11 +27,6 @@ async function onNewChat() {
     notifyError(err)
   }
 }
-
-function onOpenTask() {
-  ui.closeContextIfNarrow()
-  openStartDialog('interview')
-}
 </script>
 
 <template>
@@ -41,10 +35,6 @@ function onOpenTask() {
       <button class="btn-terracotta context-action" @click="onNewChat">
         <AppIcon name="newChat" :size="15" />
         新对话
-      </button>
-      <button class="btn-soft context-action" @click="onOpenTask">
-        <AppIcon name="sparkle" :size="14" />
-        发起任务
       </button>
     </div>
 

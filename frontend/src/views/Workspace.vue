@@ -115,7 +115,7 @@ onMounted(async () => {
               class="context-sidebar-close"
               title="收起会话与资料"
               aria-label="收起会话与资料"
-              @click="ui.contextOpen = false"
+              @click="ui.closeContext()"
             >
               <AppIcon name="close" :size="16" />
             </button>
@@ -124,7 +124,7 @@ onMounted(async () => {
             <ContextPanel />
           </div>
         </aside>
-        <div v-if="ui.contextOpen" class="context-scrim" @click="ui.contextOpen = false"></div>
+        <div v-if="ui.contextOpen" class="context-scrim" @click="ui.closeContext()"></div>
 
         <div class="workspace-main">
           <div class="workspace-body">
@@ -135,8 +135,8 @@ onMounted(async () => {
             <RagWorkView v-else />
           </div>
 
-          <!-- 工信部要求：首页底部展示备案号并链接到备案系统 -->
-          <footer class="site-footer">
+          <!-- 工信部要求：展示备案号并链接到备案系统；首页已放在 HomeView 内容底部随页面自然滚动 -->
+          <footer v-if="ui.tab !== 'home'" class="site-footer">
             <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
               冀ICP备2026046653号
             </a>

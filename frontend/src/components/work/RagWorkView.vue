@@ -39,7 +39,8 @@ function onOpenPanel(panel) {
           <span class="rag-bar-title">{{ title }}</span>
           <span v-if="conv.currentReadonly" class="pill pill--sage">演示会话 · 只读</span>
         </div>
-        <div class="rag-bar-actions">
+        <!-- 左侧栏展开时已包含资料库 / 知识库 / 新对话，避免左右同屏重复；收起侧栏时在此提供快捷入口 -->
+        <div v-if="!ui.contextOpen" class="rag-bar-actions">
           <button class="btn-soft" title="资料库：已上传文档与简历版本" @click="ui.openContext('docs')">
             <AppIcon name="folder" :size="13" />
             <span>资料库</span>

@@ -16,56 +16,72 @@ const ui = useUiStore()
 
 const fileInput = ref(null)
 const uploading = ref(false)
+const draft = ref('')
 
-// 首页“对话框”就是进入问答的入口：点击后切到 RAG 问答并新建会话
-async function onStartNew() {
+// 首页真输入框：有文字直接建会话并流式发送；空内容点击按钮则进入问答新对话
+async function onSubmitQuick() {
+  const query = draft.value.trim()
+  if (ui.startingNewChat || uploading.value) return
   try {
     await ui.startNewChat()
+    if (query) {
+      draft.value = ''
+      chat.sendStream(query).catch((err) => notifyError(err, '发送失败'))
+    }
   } catch (err) {
     notifyError(err)
   }
 }
 
-const cards = [
+function onQuickKeydown(e) {
+  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return
+  e.preventDefault()
+  onSubmitQuick()
+}
+
+// 核心三大主工作流（各自有独立工作台页面，3 列宽卡展示）
+const coreCards = [
   {
     key: 'jd',
     no: '01',
     icon: 'docSearch',
     title: 'JD 解析',
-    desc: '深度拆解岗位核心诉求与门槛',
-    action: '提取硬性要求 & 隐藏考点',
+    desc: '深度拆解岗位核心诉求、硬性门槛与隐性考点',
+    action: '拆解岗位要求',
   },
   {
     key: 'resume',
     no: '02',
     icon: 'docPen',
     title: '简历优化',
-    desc: '精准对齐目标岗位，强化高光亮点',
-    action: '智能改写 & 量化成果',
+    desc: '精准对齐目标岗位，强化项目亮点与量化成果',
+    action: '智能改写简历',
   },
   {
     key: 'interview',
     no: '03',
     icon: 'chat',
     title: '模拟面试',
-    desc: '真实场景模拟，千人千面专业追问',
-    action: 'AI 追问对练与复盘',
+    desc: '结合简历与 JD 真实追问，逐轮点评并输出复盘',
+    action: '开始模拟面试',
   },
+]
+
+// 专项对话训练（问答内结构化技能，与主工作流分层呈现）
+const trainingCards = [
   {
     key: 'ict',
-    no: '04',
     icon: 'code',
     title: '业务代码推演',
-    desc: 'ICT：手推 Python 与 SQLite SQL，练首答与复盘',
-    action: '开始二面模拟 & 错题复练',
+    desc: '手推 Python 与 SQL 输出，专攻二面读码与错题复盘',
+    action: '开始推演',
   },
   {
     key: 'rcc',
-    no: '05',
     icon: 'target',
     title: '需求澄清训练',
-    desc: 'RCC：面对模糊需求练追问、复述与冻结交接',
-    action: '开始独立模拟 & 复盘评分',
+    desc: '面对模糊需求练追问、边界确认与范围冻结',
+    action: '开始训练',
   },
 ]
 
@@ -130,25 +146,27 @@ async function onResumeChange(e) {
   <div class="home-view">
     <div class="home-inner">
       <section class="home-hero">
-        <span class="home-eyebrow">JOB COPILOT · 专属 AI 求职副驾驶</span>
-        <h1 class="home-title">Job Copilot：您的 AI 求职副驾驶</h1>
+        <span class="home-eyebrow">从岗位拆解到模拟面试 · 全流程陪练</span>
+        <h1 class="home-title">把一份 JD，聊成你的面试底气</h1>
         <p class="home-sub">
-          基于大语言模型与多智能体协作，从岗位深度解析、简历精准优化到模拟面试，全流程陪伴您的求职旅程
+          上传简历或直接输入问题，从岗位匹配拆解、项目亮点改写一路练到针对性追问
         </p>
 
-        <!-- 首页对话框：点击即进入 RAG 问答并开始新对话（也支持带着简历开场） -->
+        <!-- 首页直发输入框：输入内容回车直接开启问答并流式回答，也支持上传简历开场 -->
         <div class="quick-bar">
-          <AppIcon name="link" :size="17" class="quick-icon" />
-          <button
-            type="button"
-            class="quick-input quick-entry-btn"
+          <AppIcon name="sparkle" :size="17" class="quick-icon" />
+          <input
+            v-model="draft"
+            type="text"
+            class="quick-input"
             :disabled="ui.startingNewChat"
-            @click="onStartNew"
-          >
-            点击这里，在问答中开启新对话...
-          </button>
+            placeholder="直接输入问题，或贴一段目标 JD 回车开聊…"
+            aria-label="输入问题开始对话"
+            @keydown="onQuickKeydown"
+          />
           <input ref="fileInput" type="file" accept=".pdf,.docx,.txt" style="display: none" @change="onResumeChange" />
           <button
+            type="button"
             class="quick-upload"
             :disabled="uploading || ui.startingNewChat"
             title="上传简历并开始新对话（PDF / Word / txt）"
@@ -157,18 +175,24 @@ async function onResumeChange(e) {
             <AppIcon name="upload" :size="14" />
             <span>{{ uploading ? '上传中…' : '上传简历' }}</span>
           </button>
-          <button class="btn-terracotta quick-btn" :disabled="ui.startingNewChat" @click="onStartNew">
-            {{ ui.startingNewChat ? '正在开启…' : '开始新对话' }}
+          <button
+            type="button"
+            class="btn-terracotta quick-btn"
+            :disabled="ui.startingNewChat || uploading"
+            @click="onSubmitQuick"
+          >
+            {{ ui.startingNewChat ? '正在开启…' : draft.trim() ? '发送' : '进入问答' }}
+            <AppIcon v-if="!ui.startingNewChat" :name="draft.trim() ? 'arrowUp' : 'arrowRight'" :size="14" />
           </button>
         </div>
       </section>
 
-      <!-- 5 张编号工作流卡片（04 为 ICT 业务代码推演入口，05 为 RCC 需求澄清训练入口） -->
+      <!-- 3 张主流程宽卡 -->
       <section class="flow-grid" aria-label="核心工作流">
-        <button v-for="card in cards" :key="card.key" class="flow-card" @click="onCardClick(card)">
+        <button v-for="card in coreCards" :key="card.key" class="flow-card" @click="onCardClick(card)">
           <div class="flow-card-top">
             <span class="flow-num">{{ card.no }}</span>
-            <AppIcon :name="card.icon" :size="26" :stroke-width="1.5" class="flow-icon" />
+            <AppIcon :name="card.icon" :size="24" :stroke-width="1.5" class="flow-icon" />
           </div>
           <h3 class="flow-title">{{ card.title }}</h3>
           <p class="flow-desc">{{ card.desc }}</p>
@@ -179,8 +203,38 @@ async function onResumeChange(e) {
         </button>
       </section>
 
-      <!-- 双栏交互式工作台预览 + RAG 事实依据 -->
+      <!-- 专项对话训练（与三大主工作流分层） -->
+      <section class="train-section" aria-label="专项对话训练">
+        <div class="train-head">
+          <span class="train-title">专项对话训练</span>
+          <span class="train-sub">在问答中按结构化流程一对一演练</span>
+        </div>
+        <div class="train-grid">
+          <button v-for="item in trainingCards" :key="item.key" class="train-card" @click="onCardClick(item)">
+            <span class="train-icon-wrap">
+              <AppIcon :name="item.icon" :size="18" :stroke-width="1.6" />
+            </span>
+            <span class="train-body">
+              <span class="train-card-title">{{ item.title }}</span>
+              <span class="train-card-desc">{{ item.desc }}</span>
+            </span>
+            <span class="train-go">
+              <span>{{ item.action }}</span>
+              <AppIcon name="arrowRight" :size="13" />
+            </span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 真实预置演示对话（直接复用后端只读演示会话及其面试 / JD 分析等子记录） -->
       <WorkspacePreview />
+
+      <!-- 首页备案号随页面自然滚动到底部，不截断下方预览卡片 -->
+      <footer class="home-footer">
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
+          冀ICP备2026046653号
+        </a>
+      </footer>
     </div>
   </div>
 </template>

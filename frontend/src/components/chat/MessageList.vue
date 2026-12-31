@@ -5,6 +5,7 @@ import { useConversationStore } from '../../stores/conversation'
 import { notifyError } from '../../api'
 import AppIcon from '../shell/AppIcon.vue'
 import MessageItem from './MessageItem.vue'
+import ThinkingIndicator from './ThinkingIndicator.vue'
 
 const chat = useChatStore()
 const conv = useConversationStore()
@@ -20,7 +21,7 @@ const starters = [
   },
   {
     icon: '🎤',
-    text: '和我模拟一场 Python 后端工程师的一对一面试，一次只问一个问题，我回答后你再点评并追问',
+    text: '和我模拟一场 Python 后端一对一面试，一次一问，我答完再点评并追问',
   },
   {
     icon: '🔍',
@@ -120,7 +121,7 @@ watch(
 
       <div v-if="chat.sending && !chat.messages[chat.messages.length - 1]?.streaming" class="msg msg--assistant">
         <div class="msg-assistant">
-          <div class="thinking"><span></span><span></span><span></span></div>
+          <ThinkingIndicator label="正在整理思路…" />
         </div>
       </div>
     </div>

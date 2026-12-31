@@ -7,6 +7,7 @@ import { copyText } from '../../utils/clipboard'
 import SourcePanel from './SourcePanel.vue'
 import FileCards from './FileCards.vue'
 import ResumeCard from './ResumeCard.vue'
+import ThinkingIndicator from './ThinkingIndicator.vue'
 import AppIcon from '../shell/AppIcon.vue'
 
 const props = defineProps({ message: { type: Object, required: true } })
@@ -128,12 +129,52 @@ const toolLabel = computed(() => {
   return `正在调用 ${toolName(st.name)} · 第 ${st.step} 步`
 })
 
+const hasContent = computed(() => Boolean((props.message.content || '').trim()))
+const isWaitingFirstToken = computed(() =>
+  Boolean(
+    props.message.streaming &&
+      !hasContent.value &&
+      !props.message.reasoning &&
+      !props.message.toolStatus
+  )
+)
+const isReasoningLive = computed(() =>
+  Boolean(
+    props.message.streaming &&
+      props.message.reasoning &&
+      !hasContent.value &&
+      !props.message.toolStatus
+  )
+)
+const showStreamCaret = computed(() => Boolean(props.message.streaming && hasContent.value))
+
 // 思考过程：模型开思考时首字要等几十秒，这期间只有 reasoning_content 在增长。
-// 折叠区默认展开（等待时用户需要看到东西），流结束后自动收起。
+// 思考期间默认展开，一旦进入工具轮、开始输出正文或流结束则自动收起；
+// 使用独立 ref 避免后续流式重渲染强行覆盖用户手动展开/收起。
 // 只渲染末尾一段——长文档任务能产生一两万字的思考，全量塞进 DOM 会拖慢重排。
 const THINKING_MAX_CHARS = 4000
 const thinkingShown = ref('')
+const thinkingOpen = ref(isReasoningLive.value)
+const reasoningDuration = ref(0)
 let thinkingTimer = null
+
+watch(isReasoningLive, (live, prev) => {
+  thinkingOpen.value = live
+  if (!live && prev && elapsed.value > 0) {
+    reasoningDuration.value = elapsed.value
+  }
+})
+
+const thinkingMeta = computed(() => {
+  const count = `${(props.message.reasoning || '').length} 字`
+  if (isReasoningLive.value) {
+    return elapsed.value > 2 ? `${count} · ${formatElapsed(elapsed.value)}` : count
+  }
+  if (reasoningDuration.value > 2) {
+    return `耗时 ${formatElapsed(reasoningDuration.value)} · ${count}`
+  }
+  return count
+})
 
 function tailOf(text) {
   const value = text || ''
@@ -195,27 +236,60 @@ onUnmounted(() => clearTimeout(copyTimer))
 
     <!-- 助手：无头像、无气泡、整列纯文本 -->
     <div v-else class="msg-assistant">
-      <!-- 思考过程：只在本次流式期间存在，刷新即消失（不落库） -->
-      <details v-if="message.reasoning" class="msg-thinking" :open="!!message.streaming">
+      <!-- 等待首字（AD 混搭）：星芒流光 + 两行暖纸骨架 -->
+      <ThinkingIndicator
+        v-if="isWaitingFirstToken"
+        label="正在整理思路…"
+        :elapsed="elapsed > 2 ? formatElapsed(elapsed) : ''"
+      />
+
+      <!-- 思考过程（方案 A）：只在本次流式期间存在，刷新即消失（不落库） -->
+      <details
+        v-if="message.reasoning"
+        class="msg-thinking"
+        :class="{ 'is-live': isReasoningLive }"
+        :open="thinkingOpen"
+        @toggle="thinkingOpen = $event.target.open"
+      >
         <summary class="msg-thinking-head">
-          {{ message.streaming ? '思考中…' : '思考过程' }}
-          <span class="msg-thinking-count">{{ message.reasoning.length }} 字</span>
+          <AppIcon
+            name="sparkle"
+            :size="14"
+            class="thinking-sparkle"
+            :class="{ 'is-live': isReasoningLive }"
+          />
+          <span class="msg-thinking-title" :class="{ 'thinking-shimmer': isReasoningLive }">
+            {{ isReasoningLive ? '深度思考中…' : '已深度思考' }}
+          </span>
+          <span class="msg-thinking-count">{{ thinkingMeta }}</span>
+          <AppIcon name="chevronRight" :size="13" class="msg-thinking-chevron" />
         </summary>
         <div class="msg-thinking-body">{{ thinkingShown }}</div>
       </details>
 
-      <div v-if="message.streaming && message.toolStatus" class="msg-tool">
-        <span class="msg-tool-dot"></span>
-        {{ toolLabel }}
-        <!-- 静默期常见 60~100s，超过 2s 就把秒数亮出来，让用户知道还在跑 -->
-        <span v-if="elapsed > 2" class="msg-tool-elapsed">已 {{ formatElapsed(elapsed) }}</span>
-      </div>
+      <!-- 工具静默期（AD 混搭）：星芒流光胶囊 + 正文前两行轻骨架；静默期常见 60~100s，超过 2s 亮出秒数 -->
+      <ThinkingIndicator
+        v-if="message.streaming && message.toolStatus"
+        class="msg-tool-live"
+        :label="toolLabel"
+        :elapsed="elapsed > 2 ? `已 ${formatElapsed(elapsed)}` : ''"
+        pill
+        :show-skeleton="!hasContent"
+        compact-skeleton
+      />
       <div v-else-if="message.toolStatus && message.toolStatus.step" class="msg-tool is-done">
-        已执行 {{ message.toolStatus.step }} 步工具调用
+        <AppIcon name="check" :size="13" class="msg-tool-check" />
+        <span>已完成 {{ message.toolStatus.step }} 步工具调用</span>
       </div>
 
-      <div class="msg-md" v-html="html" @click="onMarkdownLink" @auxclick="onMarkdownLink"></div>
-      <span v-if="message.streaming" class="msg-caret">▍</span>
+      <div
+        v-if="hasContent"
+        class="msg-md"
+        :class="{ 'is-streaming': showStreamCaret }"
+        v-html="html"
+        @click="onMarkdownLink"
+        @auxclick="onMarkdownLink"
+      ></div>
 
       <!-- 被打断的片段：保留已生成的内容，明确告诉用户后面换了新回答。
            刷新后靠落库的 meta.kind 判定，流式期间靠内存里的 interrupted 标记 -->
