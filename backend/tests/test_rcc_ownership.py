@@ -436,3 +436,38 @@ def test_concurrent_freeze_and_review_are_idempotent(env):
     index_text = (env.data_root / env.round_row(rid).owner_hash / "index.csv").read_text(encoding="utf-8")
     assert index_text.count(rid) == 1
     assert index_text.splitlines()[-1].split(",")[7] == str(env.round_row(rid).score)
+
+
+def test_admin_cannot_start_or_resume_on_foreign_private_conversation(env):
+    svc, _ = make_service(env)
+    visitor_cid = env.create_conversation("v_alice")
+    user_cid = env.create_conversation("u_bob")
+    legacy_cid = env.create_conversation("")
+    admin_cid = env.create_conversation("admin")
+
+    # 管理员禁止在他人私有会话（v_xxx / u_<id>）新建轮次
+    for foreign_cid in (visitor_cid, user_cid):
+        with pytest.raises(RccNotFoundError, match="会话不存在"):
+            svc.start(conversation_id=foreign_cid, owner_key="*")
+    session = env.factory()
+    try:
+        assert RccRoundRepository().list_by_owner(session, "admin") == []
+    finally:
+        session.close()
+
+    # 管理员在自己会话、历史无主会话可新建，且落库为 admin
+    admin_rid = svc.start(conversation_id=admin_cid, owner_key="*")["round_id"]
+    legacy_rid = svc.start(conversation_id=legacy_cid, owner_key="*")["round_id"]
+    assert env.round_row(admin_rid).owner_key == "admin"
+    assert env.round_row(legacy_rid).owner_key == "admin"
+
+    # 管理员禁止把自己的轮次 resume/重绑到他人私有会话
+    for foreign_cid in (visitor_cid, user_cid):
+        with pytest.raises(RccNotFoundError, match="会话不存在"):
+            svc.resume(round_id=admin_rid, owner_key="*", conversation_id=foreign_cid)
+    assert env.round_row(admin_rid).conversation_id == admin_cid
+
+    # 访客在自己的会话正常训练；管理员只读查看仍保持不变
+    alice_rid = svc.start(conversation_id=visitor_cid, owner_key="v_alice")["round_id"]
+    assert svc.get_public_status(alice_rid, "*")["round_id"] == alice_rid
+    assert svc.list_artifacts(alice_rid, "*") == []

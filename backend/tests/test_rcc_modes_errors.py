@@ -398,6 +398,8 @@ def test_stuck_keywords_and_reply_sanitizer(env):
     for word in ("想不出", "不知道问什么", "给点提示", "卡住了"):
         res = svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text=word)
         assert res["reply"] == STUCK_REPLY
+        assert res["questions"] == 0
     assert llm.clarify_calls == 0
-    svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="这是一个问题")
+    asked = svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="这是一个问题")
     assert llm.clarify_calls == 1
+    assert asked["questions"] == 1

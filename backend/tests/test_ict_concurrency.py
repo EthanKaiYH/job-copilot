@@ -356,7 +356,7 @@ def test_no_leftover_archive_payload_files_after_success(ict_env):
 
 def test_admin_star_read_only_for_foreign_rounds_and_trains_own_admin_round(ict_env):
     make_conversation("conv_alice", "v_alice")
-    make_conversation("conv_admin", "*")
+    make_conversation("conv_admin", storage_owner_key(ADMIN_OWNER))
     svc = IctTrainingService()
 
     alice_start = svc.start(
@@ -426,10 +426,13 @@ def test_admin_star_read_only_for_foreign_rounds_and_trains_own_admin_round(ict_
     with pytest.raises(IctNotFound) as resume_done:
         svc.resume("conv_admin", ADMIN_OWNER, alice_rid)
     assert str(resume_done.value) == NOT_FOUND_MESSAGE
-    for conversation_id in ("conv_admin", "conv_alice"):
+    for conversation_id, expected_msg in (
+        ("conv_admin", NOT_FOUND_MESSAGE),
+        ("conv_alice", "会话不存在"),
+    ):
         with pytest.raises(IctNotFound) as retry_err:
             svc.retry(conversation_id, ADMIN_OWNER, parent_round_id=alice_rid)
-        assert str(retry_err.value) == NOT_FOUND_MESSAGE
+        assert str(retry_err.value) == expected_msg
     alice_final = load_round(alice_rid)
     assert alice_final.conversation_id == "conv_alice" and alice_final.review_json == review_before
 
@@ -486,3 +489,66 @@ def test_resume_rebind_acquires_conversation_and_round_locks(ict_env):
     assert payload["round"]["round_id"] == rid and payload["round"]["state"] == "answering"
     row = load_round(rid)
     assert row.conversation_id == "conv_rl_new" and row.active_key == "conv_rl_new"
+
+
+def test_admin_cannot_start_retry_or_resume_on_foreign_private_conversation(ict_env):
+    make_conversation("conv_v_priv", "v_alice")
+    make_conversation("conv_u_priv", "u_bob")
+    make_conversation("conv_legacy", "")
+    make_conversation("conv_admin_own", "admin")
+    svc = IctTrainingService()
+
+    # 管理员禁止在他人私有会话（v_xxx / u_<id>）新建或重试训练轮次
+    for foreign_cid in ("conv_v_priv", "conv_u_priv"):
+        with pytest.raises(IctNotFound, match="会话不存在"):
+            svc.start(foreign_cid, ADMIN_OWNER, mode="single", question_id="T01")
+        with pytest.raises(IctNotFound, match="会话不存在"):
+            svc.retry(foreign_cid, ADMIN_OWNER)
+
+    # 管理员可在自己会话与历史无主会话新建
+    own_r = svc.start("conv_admin_own", ADMIN_OWNER, mode="single", question_id="T01")
+    own_rid = own_r["round"]["round_id"]
+    assert load_round(own_rid).owner_key == "admin"
+    legacy_r = svc.start("conv_legacy", ADMIN_OWNER, mode="single", question_id="T02")
+    assert load_round(legacy_r["round"]["round_id"]).owner_key == "admin"
+
+    # 管理员禁止将自己的活跃轮次重绑到他人私有会话
+    for foreign_cid in ("conv_v_priv", "conv_u_priv"):
+        with pytest.raises(IctNotFound, match="会话不存在"):
+            svc.resume(foreign_cid, ADMIN_OWNER, own_rid)
+    assert load_round(own_rid).conversation_id == "conv_admin_own"
+
+    # 访客在自己的会话仍正常训练；管理员只读查询不受影响
+    alice_r = svc.start("conv_v_priv", "v_alice", mode="simulation", directions=["登记与事件"], question_count=1)
+    alice_rid = alice_r["round"]["round_id"]
+    assert svc.get_public_round(alice_rid, ADMIN_OWNER)["round_id"] == alice_rid
+
+
+def test_ict_named_lock_refcount_cleanup_and_mutex(ict_env):
+    from app.services import ict_training_service as svc_module
+
+    assert svc_module._ROUND_LOCKS == {}
+    assert svc_module._CONVERSATION_LOCKS == {}
+    active = 0
+    max_active = 0
+    guard = threading.Lock()
+
+    def worker():
+        nonlocal active, max_active
+        for _ in range(10):
+            with svc_module._named_lock(svc_module._ROUND_LOCKS, "ict:mutex"):
+                with guard:
+                    active += 1
+                    max_active = max(max_active, active)
+                time.sleep(0.002)
+                with guard:
+                    active -= 1
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert max_active == 1
+    assert svc_module._ROUND_LOCKS == {}
+    assert svc_module._CONVERSATION_LOCKS == {}

@@ -10,7 +10,11 @@ export function generatedFilePath(href) {
       /^\/api\/v1\/training\/rcc\/rounds\/[A-Za-z0-9_-]{1,64}\/artifacts\/[A-Za-z0-9][A-Za-z0-9_-]*\.(?:md|json)$/.test(
         url.pathname
       )
-    if (url.origin === window.location.origin && (isGeneratedDoc || isRccArtifact)) {
+    const isIctArtifact =
+      /^\/api\/v1\/training\/ict\/rounds\/[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\/artifacts\/(?:score\.md|index\.csv)$/.test(
+        url.pathname
+      )
+    if (url.origin === window.location.origin && (isGeneratedDoc || isRccArtifact || isIctArtifact)) {
       return url.pathname
     }
   } catch {

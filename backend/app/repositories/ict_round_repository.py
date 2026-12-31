@@ -119,6 +119,18 @@ class IctRoundRepository:
         )
         return list(session.execute(stmt).scalars().all())
 
+    def list_owned_round_ids(
+        self, session: Session, round_ids: set[str], owner_key: str
+    ) -> set[str]:
+        if not round_ids or not owner_key:
+            return set()
+        stmt = (
+            select(IctRound.round_id)
+            .where(IctRound.round_id.in_(round_ids))
+            .where(IctRound.owner_key == owner_key)
+        )
+        return set(session.execute(stmt).scalars().all())
+
     def save(self, session: Session, entity: IctRound, now: datetime | None = None) -> IctRound:
         """统一入口：每次写操作递增乐观锁版本号并刷新 updated_at。"""
         entity.version = (entity.version or 0) + 1

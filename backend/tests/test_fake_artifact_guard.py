@@ -74,3 +74,84 @@ def test_rcc_artifacts_ignore_failed_or_invalid_payload():
         '{"ok": false, "round_id": "rcc_1", "artifacts": ["handoff.md"]}'
     ) == []
     assert ConversationChatService._collect_artifacts("not json with artifacts round_id") == []
+
+
+def test_ict_artifacts_collected_and_guard_not_false_positive():
+    """ICT submit 成功归档时回收 score.md 与 index.csv，不触发假文件误告警。"""
+    import json
+
+    round_id = "20261231-120000-abcdef12"
+    score_url = f"/api/v1/training/ict/rounds/{round_id}/artifacts/score.md"
+    index_url = f"/api/v1/training/ict/rounds/{round_id}/artifacts/index.csv"
+    content = json.dumps({
+        "ok": True,
+        "action": "submit",
+        "message": "已完成判题与复盘并归档，score.md 与 index.csv 已生成。",
+        "archive": {
+            "status": "success",
+            "round_id": round_id,
+            "archived_at": "2026-12-31T12:00:00",
+            "score_sha256": "a" * 64,
+            "artifacts": [
+                {"name": "score.md", "url": score_url, "sha256": "a" * 64},
+                {"name": "index.csv", "url": index_url},
+                # 重复项应去重
+                {"name": "score.md", "url": score_url},
+                # 非白名单 / 非法 URL / 非 dict 项全部过滤
+                {"name": "round.json", "url": f"/api/v1/training/ict/rounds/{round_id}/artifacts/round.json"},
+                {"name": "../../etc/passwd", "url": f"/api/v1/training/ict/rounds/{round_id}/artifacts/../../etc/passwd"},
+                {"name": "score.md", "url": "https://evil.example/score.md"},
+                {"name": "index.csv", "url": "/api/v1/training/ict/rounds/20261231-120000-00000000/artifacts/index.csv"},
+                {"name": "score.md"},
+                "score.md",
+            ],
+        },
+    }, ensure_ascii=False)
+    files = ConversationChatService._collect_artifacts(content)
+    assert files == [
+        {"name": "score.md", "url": score_url, "size": 0, "format": "md"},
+        {"name": "index.csv", "url": index_url, "size": 0, "format": "csv"},
+    ]
+    claim = f"已生成归档文件，下载链接：{score_url}"
+    assert guard(claim, files) == claim
+
+    # status / resume 返回的 archive 位于 round.archive，同样应回收且不误报
+    status_content = json.dumps({
+        "ok": True,
+        "action": "status",
+        "round": {
+            "round_id": round_id,
+            "state": "completed",
+            "archive": {
+                "status": "success",
+                "round_id": round_id,
+                "artifacts": [
+                    {"name": "score.md", "url": score_url},
+                    {"name": "index.csv", "url": index_url},
+                ],
+            },
+        },
+    }, ensure_ascii=False)
+    status_files = ConversationChatService._collect_artifacts(status_content)
+    assert status_files == [
+        {"name": "score.md", "url": score_url, "size": 0, "format": "md"},
+        {"name": "index.csv", "url": index_url, "size": 0, "format": "csv"},
+    ]
+    assert guard(claim, status_files) == claim
+
+
+def test_ict_artifacts_ignore_failed_or_invalid_payload():
+    import json
+
+    round_id = "20261231-120000-abcdef12"
+    score_url = f"/api/v1/training/ict/rounds/{round_id}/artifacts/score.md"
+    cases = [
+        {"ok": False, "archive": {"status": "success", "round_id": round_id, "artifacts": [{"name": "score.md", "url": score_url}]}},
+        {"ok": True, "archive": {"status": "failed", "round_id": round_id, "artifacts": [{"name": "score.md", "url": score_url}]}},
+        {"ok": True, "archive": {"status": "success", "round_id": "20261231-120000-ABCDEF12", "artifacts": [{"name": "score.md", "url": "/api/v1/training/ict/rounds/20261231-120000-ABCDEF12/artifacts/score.md"}]}},
+        {"ok": True, "archive": {"status": "success", "round_id": "rcc_123456", "artifacts": [{"name": "score.md", "url": "/api/v1/training/ict/rounds/rcc_123456/artifacts/score.md"}]}},
+        {"ok": True, "archive": {"status": "success", "round_id": round_id, "artifacts": "not-a-list"}},
+        {"ok": True, "archive": {"status": "success", "round_id": round_id, "artifacts": [{"name": "score.md", "url": "https://evil.example/score.md"}]}},
+    ]
+    for payload in cases:
+        assert ConversationChatService._collect_artifacts(json.dumps(payload)) == [], payload

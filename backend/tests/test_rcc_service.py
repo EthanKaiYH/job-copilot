@@ -16,6 +16,7 @@ from rcc_test_utils import (
 from app.services.rcc_training_service import (
     STUCK_REPLY,
     RccConflictError,
+    RccModelError,
     RccStorageError,
     RccValidationError,
 )
@@ -306,9 +307,10 @@ def test_clarify_sanitizes_leaks_and_stuck_reply(env):
     cid = env.create_conversation("v_alice")
     rid = svc.start(conversation_id=cid, owner_key="v_alice")["round_id"]
 
-    # 卡壳：固定口径，不调用模型
+    # 卡壳：固定口径，不调用模型，不计入有效主动提问数
     stuck = svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="我不知道问什么了")
     assert stuck["reply"] == STUCK_REPLY
+    assert stuck["questions"] == 0
     assert llm.clarify_calls == 0
 
     # 模型输出如果夹带路径/评分/隐藏卡，必须回退到安全回复
@@ -324,8 +326,8 @@ def test_clarify_sanitizes_leaks_and_stuck_reply(env):
     llm.clarify_reply = llm.card["opening"]
     leaked2 = svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="再问一次")
     assert llm.card["opening"] not in leaked2["reply"]
-    # 提问数仍按实际发生计数
-    assert leaked2["questions"] == 3
+    # 卡壳消息不计数，提问数只统计 2 次真实提问
+    assert leaked2["questions"] == 2
 
 
 def test_invalid_start_params_and_actions(env):
@@ -508,3 +510,301 @@ def test_review_requires_frozen_and_mvp_requires_review(env):
     # 已冻结未 review：mvp 仍被拒绝
     with pytest.raises(RccConflictError):
         svc.mvp(round_id=rid, conversation_id=cid, owner_key="v_alice")
+
+
+def test_p2_1_stuck_message_does_not_bypass_zero_question_cap(env, monkeypatch):
+    svc, llm = make_service(env)
+    cid = env.create_conversation("v_alice")
+    rid = svc.start(conversation_id=cid, owner_key="v_alice")["round_id"]
+
+    index_calls: list[dict] = []
+    real_update = svc._update_index_row
+
+    def spy_update(data_root, owner_hash, round_id, values):
+        index_calls.append(dict(values))
+        return real_update(data_root, owner_hash, round_id, values)
+
+    monkeypatch.setattr(svc, "_update_index_row", spy_update)
+
+    stuck = svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="我不知道问什么")
+    assert stuck["reply"] == STUCK_REPLY
+    assert stuck["questions"] == 0
+    assert llm.clarify_calls == 0
+    assert index_calls == [], "卡壳回复不应重写 index.csv 的 questions 计数"
+    assert env.round_row(rid).questions == 0
+    transcript = (get_round_dir(env, rid) / "transcript.md").read_text(encoding="utf-8")
+    assert "我不知道问什么" in transcript and STUCK_REPLY in transcript
+
+    index_path = env.data_root / env.round_row(rid).owner_hash / "index.csv"
+    assert index_path.read_text(encoding="utf-8").splitlines()[1].split(",")[5] == "0"
+
+    svc.end_clarification(round_id=rid, conversation_id=cid, owner_key="v_alice")
+    svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="需求复述")
+    svc.freeze(round_id=rid, conversation_id=cid, owner_key="v_alice", confirmed=True, time_tier="60min")
+    review = svc.review(round_id=rid, conversation_id=cid, owner_key="v_alice")
+    assert review["questions"] == 0
+    assert review["score"] == 55
+    score_md = (get_round_dir(env, rid) / "score.md").read_text(encoding="utf-8")
+    assert "零主动提问，提问效率 0，六维总得分上限 55" in score_md
+    assert "| 提问效率 | 0 | 2 |" in score_md
+
+
+def test_p2_2_sanitize_reply_allows_business_scoring_word_and_blocks_meta_leaks(env):
+    svc, llm = make_service(env)
+    cid = env.create_conversation("v_alice")
+    rid = svc.start(conversation_id=cid, owner_key="v_alice")["round_id"]
+
+    normal_reply = "门店评分低于 3.5 分会触发人工复核。"
+    llm.clarify_reply = normal_reply
+    ok = svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="风控阈值怎么算？")
+    assert ok["reply"] == normal_reply
+
+    fallback = "这一点我暂时无法确认，你可以继续提问，或结束澄清。"
+    for leaked_text in (
+        "按六维评分标准你这一轮能拿 80 分",
+        "评分维度包括规则与异常",
+        "参考答案是先做幂等校验",
+        "详见 card.md 里的定义",
+        "你的打分大约在 70 左右",
+        "触发总分上限规则",
+        "正式复盘时再揭晓",
+        "澄清评分不在这里展示",
+        "复盘评分参考隐藏卡",
+    ):
+        llm.clarify_reply = leaked_text
+        res = svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="再问一个规则")
+        assert res["reply"] == fallback, leaked_text
+
+
+def test_p2_3_generate_card_retries_once_on_format_error(env):
+    from rcc_test_utils import FakeRccLLM, default_card
+    from app.repositories.rcc_round_repository import RccRoundRepository
+
+    class RetryCardLLM(FakeRccLLM):
+        def __init__(self, responses: list[str]) -> None:
+            super().__init__()
+            self._responses = list(responses)
+            self.card_prompts: list[str] = []
+
+        def __call__(self, kind: str, system_prompt: str, user_prompt: str) -> str:
+            if kind == "card":
+                self.calls.append({"kind": kind, "system": system_prompt, "user": user_prompt})
+                self.card_prompts.append(user_prompt)
+                return self._responses.pop(0)
+            return super().__call__(kind, system_prompt, user_prompt)
+
+    bad_five = default_card()
+    bad_five["opening"] = "第一句。第二句。第三句。第四句。第五句。"
+    good_three = default_card()
+    good_three["opening"] = "我们要做一个巡检工具。现场人员拍照上报。管理员审核结果。"
+
+    llm_ok = RetryCardLLM([json.dumps(bad_five, ensure_ascii=False), json.dumps(good_three, ensure_ascii=False)])
+    svc_ok, _ = make_service(env, llm=llm_ok)
+    cid = env.create_conversation("v_alice")
+    started = svc_ok.start(conversation_id=cid, owner_key="v_alice")
+    assert started["state"] == "clarifying"
+    assert started["prompt"] == good_three["opening"]
+    assert len(llm_ok.card_prompts) == 2
+    assert "题面口述必须为 2–4 句" in llm_ok.card_prompts[1]
+
+    llm_fail = RetryCardLLM([json.dumps(bad_five, ensure_ascii=False), json.dumps(bad_five, ensure_ascii=False)])
+    svc_fail, _ = make_service(env, llm=llm_fail)
+    cid2 = env.create_conversation("v_bob")
+    with pytest.raises(RccModelError, match="2–4 句"):
+        svc_fail.start(conversation_id=cid2, owner_key="v_bob")
+    assert len(llm_fail.card_prompts) == 2
+    session = env.factory()
+    try:
+        assert RccRoundRepository().list_by_owner(session, "v_bob") == []
+    finally:
+        session.close()
+
+
+def test_p2_4_file_lock_mutual_exclusion_timeout_and_no_unlink(env, tmp_path):
+    import subprocess
+    import sys
+    import textwrap
+    from app.services import rcc_training_service as rts
+
+    lock_path = str(tmp_path / "owner" / "index.lock")
+    with rts._file_lock(lock_path, timeout=1.0):
+        assert (tmp_path / "owner" / "index.lock").is_file()
+    # 退出后不 unlink 锁文件，彻底消除 TOCTOU 竞态
+    assert (tmp_path / "owner" / "index.lock").is_file()
+
+    # 子进程持有 OS 锁：父进程在超时内必须抛出 RccStorageError，子进程释放后立即拿到锁
+    from pathlib import Path
+    backend_dir = str(Path(rts.__file__).resolve().parents[2])
+    holder_code = textwrap.dedent(
+        f"""
+        import sys
+        sys.path.insert(0, {repr(backend_dir)})
+        from app.services.rcc_training_service import _file_lock
+        with _file_lock({repr(lock_path)}, timeout=2.0):
+            print("LOCKED", flush=True)
+            sys.stdin.readline()
+        print("RELEASED", flush=True)
+        """
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", holder_code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None and proc.stdin is not None
+        line = proc.stdout.readline().strip()
+        assert line == "LOCKED", proc.stderr.read() if proc.stderr else ""
+        with pytest.raises(RccStorageError, match="索引写锁超时"):
+            with rts._file_lock(lock_path, timeout=0.15):
+                pass
+        proc.stdin.write("\n")
+        proc.stdin.flush()
+        assert proc.stdout.readline().strip() == "RELEASED"
+        assert proc.wait(timeout=5) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    with rts._file_lock(lock_path, timeout=1.0):
+        assert (tmp_path / "owner" / "index.lock").is_file()
+
+
+def test_p2_5_cleanup_failed_start_removes_transcript_and_empty_dir(env, monkeypatch):
+    from sqlalchemy.orm import Session
+    from app.repositories.rcc_round_repository import RccRoundRepository
+
+    svc, _ = make_service(env)
+    cid = env.create_conversation("v_alice")
+    orig_commit = Session.commit
+    state = {"armed": False, "fired": False}
+    orig_write = svc._write_start_transcript
+
+    def spy_write(row, opening):
+        orig_write(row, opening)
+        state["armed"] = True
+
+    def fail_commit(self: Session):
+        if state["armed"] and not state["fired"]:
+            state["fired"] = True
+            raise RuntimeError("boom after transcript write")
+        return orig_commit(self)
+
+    monkeypatch.setattr(svc, "_write_start_transcript", spy_write)
+    monkeypatch.setattr(Session, "commit", fail_commit)
+    with pytest.raises(RccStorageError):
+        svc.start(conversation_id=cid, owner_key="v_alice")
+
+    assert state["fired"] is True
+    session = env.factory()
+    try:
+        assert RccRoundRepository().list_by_owner(session, "v_alice") == []
+    finally:
+        session.close()
+    assert list(env.data_root.rglob("transcript.md")) == []
+    assert list(env.data_root.rglob("card.md")) == []
+    rounds_dirs = list(env.data_root.rglob("rounds"))
+    for rparent in rounds_dirs:
+        assert list(rparent.iterdir()) == []
+
+
+def test_p2_5_index_updated_at_and_named_lock_refcount(env):
+    import threading
+    import time
+    from app.services import rcc_training_service as rts
+
+    svc, _ = make_service(env)
+    cid = env.create_conversation("v_alice")
+    rid = svc.start(conversation_id=cid, owner_key="v_alice")["round_id"]
+    t_start = env.round_row(rid).index_updated_at
+    assert t_start is not None
+
+    time.sleep(0.01)
+    svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="我不知道问什么")
+    assert env.round_row(rid).index_updated_at == t_start
+
+    time.sleep(0.01)
+    svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="取消规则是什么？")
+    t_msg = env.round_row(rid).index_updated_at
+    assert t_msg is not None and t_msg >= t_start
+
+    svc.end_clarification(round_id=rid, conversation_id=cid, owner_key="v_alice")
+    svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="需求复述")
+    time.sleep(0.01)
+    svc.freeze(round_id=rid, conversation_id=cid, owner_key="v_alice", confirmed=True, time_tier="60min")
+    t_freeze = env.round_row(rid).index_updated_at
+    assert t_freeze is not None and t_freeze >= t_msg
+
+    time.sleep(0.01)
+    svc.review(round_id=rid, conversation_id=cid, owner_key="v_alice")
+    t_review = env.round_row(rid).index_updated_at
+    assert t_review is not None and t_review >= t_freeze
+
+    # _named_lock 支持 RLock 重入并在归零后回收，且并发互斥不退化
+    assert rts._LOCKS == {}
+    key = "refcount:test"
+    with rts._named_lock(key):
+        assert rts._LOCKS[key][1] == 1
+        with rts._named_lock(key):
+            assert rts._LOCKS[key][1] == 2
+        assert rts._LOCKS[key][1] == 1
+    assert key not in rts._LOCKS
+
+    active = 0
+    max_active = 0
+    guard = threading.Lock()
+
+    def worker():
+        nonlocal active, max_active
+        for _ in range(10):
+            with rts._named_lock("mutex:test"):
+                with guard:
+                    active += 1
+                    max_active = max(max_active, active)
+                time.sleep(0.002)
+                with guard:
+                    active -= 1
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert max_active == 1
+    assert "mutex:test" not in rts._LOCKS
+
+
+def test_p2_5_invoke_llm_lifts_small_max_tokens_for_non_thinking_model(env, monkeypatch):
+    from app.core.config import settings
+    from app.services import rcc_training_service as rts
+
+    captured: list[dict] = []
+
+    class DummyResp:
+        content = '{"reply": "ok"}'
+
+    class DummyLLM:
+        def invoke(self, messages):
+            return DummyResp()
+
+    def fake_build_chat_llm(**kwargs):
+        captured.append(dict(kwargs))
+        return DummyLLM()
+
+    monkeypatch.setattr(rts, "build_chat_llm", fake_build_chat_llm)
+    svc = rts.RccTrainingService(data_root=str(env.data_root))
+
+    monkeypatch.setattr(rts, "current_chat_model", lambda: "kimi/kimi-k3.2-flash")
+    svc._invoke_llm("clarify_reply", "sys", "usr")
+    svc._invoke_llm("mechanism_followup", "sys", "usr")
+    svc._invoke_llm("card", "sys", "usr")
+    assert captured[0]["max_tokens"] == settings.tencent_reasoning_min_max_tokens
+    assert captured[1]["max_tokens"] == settings.tencent_reasoning_min_max_tokens
+    assert captured[2]["max_tokens"] == 2200
+
+    monkeypatch.setattr(rts, "current_chat_model", lambda: "qwen3-max")
+    svc._invoke_llm("clarify_reply", "sys", "usr")
+    assert captured[3]["max_tokens"] == 500

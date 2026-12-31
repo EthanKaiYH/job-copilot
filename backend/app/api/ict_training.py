@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from app.core.ownership import get_owner_key
 from app.core.response import fail, ok
@@ -40,11 +40,20 @@ def download_ict_artifact(
 ):
     """下载归档产物：只白名单 score.md / index.csv，其余名称（含多段/编码斜杠路径）一律返回统一 404 信封。"""
     try:
-        path, filename = IctTrainingService().get_artifact(
+        path, filename, filtered_bytes = IctTrainingService().get_artifact_download(
             (round_id or "").strip(), artifact_name, owner_key
         )
     except IctNotFound:
         return fail(ARTIFACT_NOT_FOUND_MESSAGE, code=404)
+    if filtered_bytes is not None:
+        return Response(
+            content=filtered_bytes,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     return FileResponse(
         path,
         filename=filename,

@@ -50,9 +50,6 @@ const SKILL_SCOPE_OPTIONS = [
 ]
 const skillOption = ref('both')
 const isProjectGuide = computed(() => selectedSkill.value?.name === 'project-guide')
-// 自动弹一次：只在本标签页首次聚焦空输入框时弹。
-// 用 sessionStorage 而不是 localStorage——永久记住等于让这个入口消失
-const hintSeen = ref(sessionStorage.getItem('jc_skill_hint_seen') === '1')
 
 // 图片进"待发附件"，简历文档进会话级资料库——同一个入口，按类型分流
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
@@ -96,6 +93,7 @@ function autosize() {
 }
 
 async function send() {
+  skillOpen.value = false
   const query = text.value
   if (!query.trim() && !chat.pendingImages.length) {
     ElMessage.warning('请输入问题或上传图片')
@@ -176,7 +174,9 @@ function onKeydown(e) {
 }
 
 function togglePlus() {
-  plusOpen.value = !plusOpen.value
+  const next = !plusOpen.value
+  plusOpen.value = next
+  if (next) skillOpen.value = false
 }
 
 // ---- 技能面板 ----
@@ -226,13 +226,8 @@ function onOpenSkills() {
   openSkillMenu()
 }
 
-function onFocus() {
-  // 只在"空输入 + 还没选技能 + 本页还没弹过"时自动露一次，
-  // 否则每写一句话都弹菜单，反而挡住消息区
-  if (hintSeen.value || skillOpen.value || selectedSkill.value || text.value.trim()) return
-  hintSeen.value = true
-  sessionStorage.setItem('jc_skill_hint_seen', '1')
-  openSkillMenu()
+function onTextareaMousedown() {
+  if (skillOpen.value) skillOpen.value = false
 }
 
 // 外部视图（JD 分析卡片）带技能与草稿进来：挂技能 chip、填好输入框、聚焦
@@ -267,6 +262,11 @@ function onInput() {
     text.value = ''
     nextTick(autosize)
     openSkillMenu()
+    return
+  }
+  // 技能面板开着但用户直接开始输入正文：收起面板，避免 Enter 被劫持成选中技能
+  if (skillOpen.value && text.value) {
+    skillOpen.value = false
   }
 }
 
@@ -535,7 +535,7 @@ function onDocDrop(e) {
           rows="1"
           placeholder="询问 Job Copilot，输入 / 选择技能"
           @input="onInput"
-          @focus="onFocus"
+          @mousedown="onTextareaMousedown"
           @keydown="onKeydown"
         />
 

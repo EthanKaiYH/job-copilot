@@ -14,10 +14,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import csv
 import hashlib
+import io
 import json
+import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -26,13 +31,22 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Callable
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
-from app.core.ownership import ADMIN_OWNER, can_access, is_readonly, storage_owner_key
+from app.core.ownership import (
+    ADMIN_OWNER,
+    ADMIN_OWNER_KEY,
+    DEMO_OWNER,
+    LEGACY_OWNER,
+    can_access,
+    is_readonly,
+    storage_owner_key,
+)
 from app.repositories import DatabaseManager
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.ict_round_repository import (
@@ -46,6 +60,7 @@ from app.repositories.ict_round_repository import (
     ROUND_STATE_COMPLETED,
     ROUND_STATE_REVIEWING,
 )
+from app.repositories.rcc_round_repository import RccRoundRepository
 from app.services.ict_question_bank import (
     DEFAULT_DIFFICULTY,
     ICT_ARCHIVE_SCRIPT_RELATIVE_PATH,
@@ -59,6 +74,8 @@ from app.services.ict_question_bank import (
     normalize_text_for_compare,
 )
 from app.utils import ResourceUtils
+
+logger = logging.getLogger(__name__)
 
 # <backend>/data/ict
 DEFAULT_ICT_DATA_ROOT = Path(__file__).resolve().parents[2] / "data" / "ict"
@@ -84,19 +101,57 @@ MODE_LABELS = {ROUND_MODE_SIMULATION: "二面模拟", ROUND_MODE_SINGLE: "单题
 # 进程内互斥：SQLite 单测里 SELECT ... FOR UPDATE 不生效，用它兜底串行化；
 # MySQL 跨进程由会话行锁 / round 行锁 + active_key 唯一索引兜底。
 _LOCKS_GUARD = threading.Lock()
-_ROUND_LOCKS: dict[str, threading.Lock] = {}
-_CONVERSATION_LOCKS: dict[str, threading.Lock] = {}
+_ROUND_LOCKS: dict[str, list[Any]] = {}
+_CONVERSATION_LOCKS: dict[str, list[Any]] = {}
 
 
 @contextmanager
-def _named_lock(store: dict[str, threading.Lock], key: str):
+def _named_lock(store: dict[str, list[Any]], key: str):
     with _LOCKS_GUARD:
-        lock = store.setdefault(key, threading.Lock())
-    lock.acquire()
+        entry = store.get(key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            store[key] = entry
+        entry[1] += 1
+        lock = entry[0]
+    acquired = False
     try:
+        lock.acquire()
+        acquired = True
         yield
     finally:
-        lock.release()
+        if acquired:
+            lock.release()
+        with _LOCKS_GUARD:
+            entry[1] -= 1
+            if entry[1] == 0 and store.get(key) is entry:
+                store.pop(key, None)
+
+
+@contextmanager
+def _ict_archive_lock(owner_root: Path):
+    """与上游 archive_round.py 保持一致的 owner 级跨进程文件锁。"""
+    with (owner_root / ".code-tracing.lock").open("a+b") as lock:
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 class IctError(ValueError):
@@ -217,8 +272,15 @@ class IctTrainingService:
         conversation = self.conversation_repository.get_by_conversation_id_for_update(session, conversation_id)
         if conversation is None or not can_access(conversation.owner_key, owner_key):
             raise IctNotFound("会话不存在")
-        if writable and is_readonly(conversation.owner_key, owner_key):
-            raise PermissionError(READONLY_MESSAGE)
+        if writable:
+            if owner_key == ADMIN_OWNER and conversation.owner_key not in (
+                ADMIN_OWNER_KEY,
+                DEMO_OWNER,
+                LEGACY_OWNER,
+            ):
+                raise IctNotFound("会话不存在")
+            if is_readonly(conversation.owner_key, owner_key):
+                raise PermissionError(READONLY_MESSAGE)
         return conversation
 
     def _check_round_writable(self, session, entity: IctRound, owner_key: str, conversation_id: str | None = None) -> None:
@@ -559,6 +621,12 @@ class IctTrainingService:
                         raise IctConflict(
                             f"{ACTIVE_CONFLICT_MESSAGE}（当前活跃轮次 round_id={active.round_id}）"
                         )
+                    if RccRoundRepository().get_active_by_conversation(
+                        session, conversation_id, lock=True
+                    ) is not None:
+                        raise IctConflict(
+                            "当前会话已有进行中的 RCC 训练，请先完成当前 RCC 训练或新建会话后再开始 ICT 训练"
+                        )
                     q_counts, d_counts = self._practice_counts(session, conversation_id)
 
                     if mode == ROUND_MODE_SINGLE:
@@ -656,14 +724,15 @@ class IctTrainingService:
         if not text:
             return None, "缺少题号"
         normalized = normalize_question_id(text)
-        if normalized in qmap:
-            return normalized, ""
-        if text.isdigit():
+        if text.isdecimal():
             number = int(text)
             if number in display_map:
                 return display_map[number], ""
             if normalized in qmap:
                 return normalized, ""
+            return None, f"本轮没有题号「{raw}」"
+        if normalized in qmap:
+            return normalized, ""
         return None, f"本轮没有题号「{raw}」"
 
     @staticmethod
@@ -938,6 +1007,20 @@ class IctTrainingService:
         finally:
             session.close()
 
+    @staticmethod
+    def _voided_question_error(
+        qid: str, entry: dict[str, Any], qmap: dict[str, Any], *, action_label: str
+    ) -> str:
+        display_no = qmap[qid]["public"]["display_no"]
+        replacement = entry.get("replacement_question_id") or ""
+        if replacement and replacement in qmap:
+            rep_no = qmap[replacement]["public"]["display_no"]
+            return (
+                f"第 {display_no} 题（{qid}）已作废，无法{action_label}；"
+                f"已补位为第 {rep_no} 题（{replacement}），请作答补位题。"
+            )
+        return f"第 {display_no} 题（{qid}）已作废且无补位题，无法{action_label}。"
+
     def hint(
         self, conversation_id: str, owner_key: str, question_id: str = "", *, round_id: str = ""
     ) -> dict[str, Any]:
@@ -957,19 +1040,25 @@ class IctTrainingService:
                     question_set = _loads(entity.question_set_json, {})
                     stored_answers = _loads(entity.answers_json, {}) or {}
                     qmap = {snap["question_id"]: snap for snap in question_set.get("questions", [])}
-                    if not (question_id or "").strip() and len(qmap) == 1:
-                        qid = next(iter(qmap))
+                    voided_map = {entry["question_id"]: entry for entry in question_set.get("voided", [])}
+                    active_qids = [item for item in qmap if item not in voided_map]
+                    if not (question_id or "").strip() and len(active_qids) == 1:
+                        qid = active_qids[0]
                     else:
                         qid, error = self._resolve_qid(question_id, question_set, stored_answers)
                         if qid is None:
                             pending = [
-                                snap["question_id"]
-                                for snap in question_set.get("questions", [])
-                                if not (stored_answers.get(snap["question_id"]) or {}).get("first_answer")
+                                item
+                                for item in active_qids
+                                if not (stored_answers.get(item) or {}).get("first_answer")
                             ]
                             raise IctError(
                                 f"{error}；请指明要提示的题号（如 T05 或本轮第 1 题）。待答题：{'、'.join(pending) or '无'}"
                             )
+                    if qid in voided_map:
+                        raise IctError(
+                            self._voided_question_error(qid, voided_map[qid], qmap, action_label="提示")
+                        )
                     snap = qmap[qid]
                     display_no = snap["public"]["display_no"]
                     record = stored_answers.setdefault(qid, _empty_record(qid))
@@ -1024,12 +1113,18 @@ class IctTrainingService:
                     question_set = _loads(entity.question_set_json, {})
                     stored_answers = _loads(entity.answers_json, {}) or {}
                     qmap = {snap["question_id"]: snap for snap in question_set.get("questions", [])}
-                    if not (question_id or "").strip() and len(qmap) == 1:
-                        qid = next(iter(qmap))
+                    voided_map = {entry["question_id"]: entry for entry in question_set.get("voided", [])}
+                    active_qids = [item for item in qmap if item not in voided_map]
+                    if not (question_id or "").strip() and len(active_qids) == 1:
+                        qid = active_qids[0]
                     else:
                         qid, error = self._resolve_qid(question_id, question_set, stored_answers)
                         if qid is None:
                             raise IctError(f"{error}；请指明要查看答案的题号。")
+                    if qid in voided_map:
+                        raise IctError(
+                            self._voided_question_error(qid, voided_map[qid], qmap, action_label="查看答案")
+                        )
                     snap = qmap[qid]
                     display_no = snap["public"]["display_no"]
                     record = stored_answers.setdefault(qid, _empty_record(qid))
@@ -1259,7 +1354,7 @@ class IctTrainingService:
                     "题目关键条件缺失或判题卡与选项不一致，自动作废",
                     now_iso,
                     bank=bank,
-                    allow_replacement=(entity.mode == ROUND_MODE_SIMULATION),
+                    allow_replacement=False,
                 )
 
         voided_ids = {entry["question_id"] for entry in question_set.get("voided", [])}
@@ -1720,8 +1815,10 @@ class IctTrainingService:
                         needs_archive = True
                     else:  # completed
                         archive = _loads(entity.archive_json, {}) or {}
-                        # 已成功归档，或未要求导出：直接幂等返回
-                        needs_archive = bool(export) and archive.get("status") != "success"
+                        review_data = _loads(entity.review_json, {}) or {}
+                        has_countable = bool(review_data.get("questions"))
+                        # 已成功归档、无计入统计题目，或未要求导出：直接幂等返回
+                        needs_archive = has_countable and bool(export) and archive.get("status") != "success"
                     if needs_archive:
                         # 归档入参与版本号在事务内拍快照，事务外只用快照执行子进程
                         archive_snapshot = self._archive_snapshot(entity)
@@ -1812,6 +1909,12 @@ class IctTrainingService:
                     if active is not None:
                         raise IctConflict(
                             f"{ACTIVE_CONFLICT_MESSAGE}（当前活跃轮次 round_id={active.round_id}）"
+                        )
+                    if RccRoundRepository().get_active_by_conversation(
+                        session, conversation_id, lock=True
+                    ) is not None:
+                        raise IctConflict(
+                            "当前会话已有进行中的 RCC 训练，请先完成当前 RCC 训练或新建会话后再开始 ICT 训练"
                         )
                     parent = self._find_retry_parent(session, conversation_id, owner_key, parent_round_id)
                     parent_set = _loads(parent.question_set_json, {}) or {}
@@ -2024,6 +2127,12 @@ class IctTrainingService:
                                 raise IctConflict(
                                     f"{ACTIVE_CONFLICT_MESSAGE}（目标会话活跃轮次 round_id={other.round_id}）"
                                 )
+                            if RccRoundRepository().get_active_by_conversation(
+                                session, conversation_id, lock=True
+                            ) is not None:
+                                raise IctConflict(
+                                    "当前会话已有进行中的 RCC 训练，请先完成当前 RCC 训练或新建会话后再开始 ICT 训练"
+                                )
                             try:
                                 entity.conversation_id = conversation_id
                                 entity.active_key = conversation_id
@@ -2058,41 +2167,90 @@ class IctTrainingService:
         finally:
             session.close()
 
-    def get_artifact(self, round_id: str, artifact_name: str, owner_key: str) -> tuple[str, str]:
-        """返回 (绝对文件路径, 下载文件名)。只允许 score.md / index.csv 且必须落在 owner 数据根内。"""
+    def _resolve_artifact_target(
+        self, session, round_id: str, artifact_name: str, owner_key: str
+    ) -> Path:
         if artifact_name not in ARTIFACT_NAMES or not ROUND_ID_PATTERN.fullmatch(round_id or ""):
             raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
+        entity = self.round_repository.get_by_round_id(session, round_id)
+        if not self._round_accessible(entity, owner_key):
+            raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
+        if artifact_name == "score.md":
+            # score.md 含「正解」：必须处于 reviewing/completed 且归档已成功写回 DB
+            # 才允许下载。防止归档脚本已写盘但 DB 提交失败时，answering 阶段即可取到答案。
+            archive = _loads(entity.archive_json, {}) or {}
+            if (
+                entity.state not in (ROUND_STATE_REVIEWING, ROUND_STATE_COMPLETED)
+                or archive.get("status") != "success"
+                or not (entity.score_sha256 or "").strip()
+            ):
+                raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
+        configured_root = resolve_ict_data_root()
+        expected_root = (configured_root / entity.owner_hash).resolve()
+        owner_root = Path(entity.data_root).resolve() if entity.data_root else expected_root
+        if owner_root != expected_root:
+            raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
+        if artifact_name == "score.md":
+            target = (owner_root / "rounds" / round_id / "score.md").resolve()
+        else:
+            target = (owner_root / "index.csv").resolve()
+        try:
+            inside = os.path.commonpath([str(target), str(owner_root)]) == str(owner_root)
+        except ValueError:
+            inside = False
+        if not inside or not target.is_file():
+            raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
+        return target
+
+    def get_artifact(self, round_id: str, artifact_name: str, owner_key: str) -> tuple[str, str]:
+        """返回 (绝对文件路径, 下载文件名)。只允许 score.md / index.csv 且必须落在 owner 数据根内。"""
         session = self.database_manager.get_session()
         try:
-            entity = self.round_repository.get_by_round_id(session, round_id)
-            if not self._round_accessible(entity, owner_key):
-                raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
-            if artifact_name == "score.md":
-                # score.md 含「正解」：必须处于 reviewing/completed 且归档已成功写回 DB
-                # 才允许下载。防止归档脚本已写盘但 DB 提交失败时，answering 阶段即可取到答案。
-                archive = _loads(entity.archive_json, {}) or {}
-                if (
-                    entity.state not in (ROUND_STATE_REVIEWING, ROUND_STATE_COMPLETED)
-                    or archive.get("status") != "success"
-                    or not (entity.score_sha256 or "").strip()
-                ):
-                    raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
-            configured_root = resolve_ict_data_root()
-            expected_root = (configured_root / entity.owner_hash).resolve()
-            owner_root = Path(entity.data_root).resolve() if entity.data_root else expected_root
-            if owner_root != expected_root:
-                raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
-            if artifact_name == "score.md":
-                target = (owner_root / "rounds" / round_id / "score.md").resolve()
-            else:
-                target = (owner_root / "index.csv").resolve()
-            try:
-                inside = os.path.commonpath([str(target), str(owner_root)]) == str(owner_root)
-            except ValueError:
-                inside = False
-            if not inside or not target.is_file():
-                raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
+            target = self._resolve_artifact_target(session, round_id, artifact_name, owner_key)
             return str(target), artifact_name
+        finally:
+            session.close()
+
+    def get_artifact_download(
+        self, round_id: str, artifact_name: str, owner_key: str
+    ) -> tuple[str, str, bytes | None]:
+        """返回 (绝对文件路径, 下载文件名, 过滤后的字节或 None)。
+
+        `index.csv` 在访客迁给账号后再以同浏览器访客继续练习时，同一 owner_hash 目录下会
+        混有多个归属的轮次行；非管理员下载时仅保留当前调用者 DB 中拥有的 round_id 行
+        （保留原 BOM / 表头 / 换行符）。全部行均属当前用户或管理员视角返回 None，走零拷贝 FileResponse。
+        """
+        session = self.database_manager.get_session()
+        try:
+            target = self._resolve_artifact_target(session, round_id, artifact_name, owner_key)
+            if artifact_name != "index.csv" or owner_key == ADMIN_OWNER:
+                return str(target), artifact_name, None
+            raw_bytes = target.read_bytes()
+            has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
+            try:
+                text = raw_bytes.decode("utf-8-sig")
+                reader = csv.reader(io.StringIO(text, newline=""))
+                header = next(reader, None)
+                if not header or header[0].strip() != "round_id":
+                    raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE)
+                data_rows = [row for row in reader if row]
+            except (UnicodeDecodeError, csv.Error):
+                raise IctNotFound(ARTIFACT_NOT_FOUND_MESSAGE) from None
+            if not data_rows:
+                return str(target), artifact_name, None
+            row_round_ids = {row[0].strip() for row in data_rows}
+            owned_ids = self.round_repository.list_owned_round_ids(
+                session, row_round_ids, storage_owner_key(owner_key)
+            )
+            if all(row[0].strip() in owned_ids for row in data_rows):
+                return str(target), artifact_name, None
+            newline = "\r\n" if "\r\n" in text else "\n"
+            buf = io.StringIO(newline="")
+            writer = csv.writer(buf, lineterminator=newline)
+            writer.writerow(header)
+            writer.writerows(row for row in data_rows if row[0].strip() in owned_ids)
+            encoding = "utf-8-sig" if has_bom else "utf-8"
+            return str(target), artifact_name, buf.getvalue().encode(encoding)
         finally:
             session.close()
 
@@ -2261,3 +2419,83 @@ class IctTrainingService:
             "题面里的输入是固定的，不需要运行环境，手推即可）。"
         )
         return header + "\n\n" + "\n".join(lines).strip()
+
+    def cleanup_deleted_rounds(self, items: list[dict[str, Any]]) -> None:
+        """会话删除提交后的安全磁盘清理：持 .code-tracing.lock 删除轮次目录并原子更新 index.csv。"""
+        configured_root = resolve_ict_data_root()
+        grouped: dict[Path, list[str]] = {}
+        for item in items or []:
+            round_id = str(item.get("round_id") or "")
+            owner_hash = str(item.get("owner_hash") or "")
+            raw_root = str(item.get("data_root") or "")
+            if not (ROUND_ID_PATTERN.fullmatch(round_id) and re.fullmatch(r"[0-9a-f]{16,64}", owner_hash)):
+                logger.warning("跳过非法 ICT 轮次清理元数据 round_id=%s", round_id)
+                continue
+            expected_owner_root = (configured_root / owner_hash).resolve()
+            owner_root = Path(raw_root).resolve() if raw_root else expected_owner_root
+            try:
+                inside = os.path.commonpath([str(configured_root), str(owner_root)]) == str(configured_root)
+            except ValueError:
+                inside = False
+            if not inside or owner_root != expected_owner_root:
+                logger.warning("跳过越界 ICT 轮次清理路径 round_id=%s", round_id)
+                continue
+            if not owner_root.is_dir():
+                continue
+            grouped.setdefault(owner_root, []).append(round_id)
+
+        for owner_root, round_ids in grouped.items():
+            deleted_set = set(round_ids)
+            try:
+                with _ict_archive_lock(owner_root):
+                    rounds_root = (owner_root / "rounds").resolve()
+                    for round_id in round_ids:
+                        round_dir = (rounds_root / round_id).resolve()
+                        try:
+                            inside_rounds = (
+                                os.path.commonpath([str(rounds_root), str(round_dir)]) == str(rounds_root)
+                                and round_dir.parent == rounds_root
+                            )
+                        except ValueError:
+                            inside_rounds = False
+                        if not inside_rounds:
+                            logger.warning("跳过越界 ICT 轮次目录 round_id=%s", round_id)
+                            continue
+                        shutil.rmtree(round_dir, ignore_errors=True)
+
+                    index_path = owner_root / "index.csv"
+                    if index_path.is_file():
+                        raw_bytes = index_path.read_bytes()
+                        has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
+                        text = raw_bytes.decode("utf-8-sig")
+                        reader = csv.reader(io.StringIO(text, newline=""))
+                        header = next(reader, None)
+                        if header and header[0].strip() == "round_id":
+                            data_rows = [row for row in reader if row]
+                            kept_rows = [row for row in data_rows if row[0].strip() not in deleted_set]
+                            if len(kept_rows) != len(data_rows):
+                                newline = "\r\n" if "\r\n" in text else "\n"
+                                buf = io.StringIO(newline="")
+                                writer = csv.writer(buf, lineterminator=newline)
+                                writer.writerow(header)
+                                writer.writerows(kept_rows)
+                                encoding = "utf-8-sig" if has_bom else "utf-8"
+                                temp_path: Path | None = None
+                                try:
+                                    with NamedTemporaryFile(
+                                        mode="w",
+                                        encoding=encoding,
+                                        newline="",
+                                        dir=index_path.parent,
+                                        delete=False,
+                                    ) as stream:
+                                        temp_path = Path(stream.name)
+                                        stream.write(buf.getvalue())
+                                        stream.flush()
+                                        os.fsync(stream.fileno())
+                                    temp_path.replace(index_path)
+                                finally:
+                                    if temp_path is not None:
+                                        temp_path.unlink(missing_ok=True)
+            except Exception as exc:  # noqa: BLE001 单个磁盘清理失败只记告警
+                logger.warning("清理 ICT 轮次磁盘产物失败 rounds=%s: %s", round_ids, exc)

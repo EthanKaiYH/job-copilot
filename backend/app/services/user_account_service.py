@@ -30,7 +30,9 @@ from app.repositories import (
     DatabaseManager,
     CandidateProfile,
     EmbeddingUsage,
+    IctRound,
     LlmUsage,
+    RccRound,
     User,
     UserRepository,
 )
@@ -141,7 +143,15 @@ class UserAccountService:
             return
         if not re.fullmatch(r"v_[a-f0-9]{24}", visitor_id) or user_id_from_key(user_key) is None:
             raise ApiError("身份已失效，请刷新后重试", code=401)
-        for model in (Conversation, AgentRun, CandidateProfile, LlmUsage, EmbeddingUsage):
+        for model in (
+            Conversation,
+            AgentRun,
+            CandidateProfile,
+            LlmUsage,
+            EmbeddingUsage,
+            RccRound,
+            IctRound,
+        ):
             self._reassign(session, model, visitor_id, user_key)
 
     @staticmethod

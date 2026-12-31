@@ -418,6 +418,7 @@ def delete_conversation(payload: DeleteConversationRequest, owner_key: str = Dep
     result = get_conversation_store_service().delete_conversation(
         conversation_id, owner_key=owner_key
     )
+    cleanup = result.pop("_cleanup", None) or {}
 
     for rel in (
         os.path.join("uploads", conversation_id),
@@ -434,7 +435,25 @@ def delete_conversation(payload: DeleteConversationRequest, owner_key: str = Dep
     )
     get_document_index_service().delete_conversation_index(conversation_id)
 
-    return ok(result, message="删除成功")
+    rcc_items = cleanup.get("rcc_rounds") or []
+    if rcc_items:
+        try:
+            from app.services.rcc_training_service import RccTrainingService
+
+            RccTrainingService().cleanup_deleted_rounds(rcc_items)
+        except Exception as exc:  # noqa: BLE001 磁盘清理失败不破坏删除成功响应
+            logger.warning("清理已删会话的 RCC 磁盘产物失败 conversation_id=%s: %s", conversation_id, exc)
+
+    ict_items = cleanup.get("ict_rounds") or []
+    if ict_items:
+        try:
+            from app.services.ict_training_service import IctTrainingService
+
+            IctTrainingService().cleanup_deleted_rounds(ict_items)
+        except Exception as exc:  # noqa: BLE001 磁盘清理失败不破坏删除成功响应
+            logger.warning("清理已删会话的 ICT 磁盘产物失败 conversation_id=%s: %s", conversation_id, exc)
+
+    return ok({"conversation_id": result["conversation_id"]}, message="删除成功")
 
 
 @router.post("/conversation/image/upload")

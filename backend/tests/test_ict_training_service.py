@@ -488,7 +488,7 @@ def test_open_evaluator_cannot_change_standard_result(ict_env):
 # ---------------------------------------------------------------------------
 
 
-def test_bad_question_auto_voided_and_replaced_with_same_difficulty(ict_env):
+def test_bad_question_auto_voided_without_unseen_replacement_on_submit(ict_env):
     make_conversation("conv_v", "v_v")
     svc = IctTrainingService()
     r = svc.start("conv_v", "v_v")
@@ -510,15 +510,12 @@ def test_bad_question_auto_voided_and_replaced_with_same_difficulty(ict_env):
     assert len(review["voided"]) == 1
     entry = review["voided"][0]
     assert entry["question_id"] == bad["question_id"] and "自动作废" in entry["reason"]
-    replacement_id = entry["replacement_question_id"]
-    assert replacement_id and replacement_id != bad["question_id"]
-    assert replacement_id not in {q["question_id"] for q in qs}
-    assert entry["replacement_display_no"] == 6
+    # P1-4：交卷判题时不再凭空塞入用户从未见过的新题并立刻判为 skipped
+    assert entry["replacement_question_id"] == ""
+    assert entry["replacement_display_no"] is None
     assert entry["direction"] == bad["direction"]
+    assert len(view["questions"]) == 5
 
-    new_q = next(q for q in view["questions"] if q["question_id"] == replacement_id)
-    assert new_q["is_replacement"] is True and new_q["difficulty"] == bad["difficulty"]
-    assert new_q["display_no"] == 6 and new_q["replacement_for"] == bad["question_id"]
     original_after = next(q for q in view["questions"] if q["question_id"] == bad["question_id"])
     assert original_after["voided"] is True and original_after["answer_state"] == "voided"
     # 已发题历史不被篡改：原始题面/代码/选项保持开局时的样子
@@ -529,16 +526,15 @@ def test_bad_question_auto_voided_and_replaced_with_same_difficulty(ict_env):
     assert stored_original["public"]["prompt"] == original_public["prompt"]
     assert stored_original["private"]["explanation"] == original_private["explanation"]
 
-    assert view["actual_count"] == 5
-    assert review["summary"]["total"] == 5
+    assert view["actual_count"] == 4
+    assert review["summary"]["total"] == 4
     assert {q["question_id"] for q in review["questions"]} == (
         {q["question_id"] for q in qs} - {bad["question_id"]}
-    ) | {replacement_id}
+    )
     assert "作废与补位" in res["review_markdown"] and "自动作废" in res["review_markdown"]
-    assert "补位：第 6 题" in res["review_markdown"]
+    assert "补位：" not in res["review_markdown"]
     assert res["archive"]["status"] == "success"
-    # 补位题按实际作答计分（未作答 → 跳过）：4 道原题 + 1 道补位题
-    assert review["summary"]["skipped"] == 5
+    assert review["summary"]["skipped"] == 4
     assert review["summary"]["answered"] == 0
 
 
@@ -806,6 +802,142 @@ def test_resume_rebinds_active_round_to_new_conversation(ict_env):
     read_back = svc.resume("conv_old", "v_m", rid)
     assert read_back["round"]["state"] == "completed"
     assert load_round(rid).conversation_id == "conv_new"
+
+
+def test_p1_4_hint_and_reveal_reject_voided_question_and_pick_only_active(ict_env):
+    make_conversation("conv_hv", "v_hv")
+    svc = IctTrainingService()
+    r = svc.start("conv_hv", "v_hv", directions=["重试与恢复"], question_count=1)
+    rid = r["round"]["round_id"]
+    orig_q = r["round"]["questions"][0]["question_id"]
+    out = svc.void("conv_hv", "v_hv", orig_q, "关键条件缺失")
+    rep_q = out["replacement_question_id"]
+    assert rep_q and rep_q != orig_q
+
+    # 对已作废题 hint/reveal 均报错，不覆盖 voided 状态，不触发单题结轮
+    with pytest.raises(IctError, match=f"已作废.*{rep_q}"):
+        svc.hint("conv_hv", "v_hv", orig_q)
+    with pytest.raises(IctError, match=f"已作废.*{rep_q}"):
+        svc.reveal("conv_hv", "v_hv", orig_q)
+    row = load_round(rid)
+    assert row.state == "answering"
+    assert row.hinted_count == 0
+    answers = json.loads(row.answers_json)
+    assert answers[orig_q]["status"] == "voided"
+    assert not answers[orig_q].get("hinted")
+    assert not answers[orig_q].get("revealed")
+
+    # question_id 留空时仅考虑未作废题（自动命中唯一补位题）
+    hint_rep = svc.hint("conv_hv", "v_hv", "")
+    assert hint_rep["question_id"] == rep_q and hint_rep["hinted"] is True
+    reveal_rep = svc.reveal("conv_hv", "v_hv", "")
+    assert reveal_rep["question_id"] == rep_q and reveal_rep["counted_as_skipped"] is True
+
+    # 无补位题的作废题：单题练习下留空提示/揭晓也不得误命中作废题
+    make_conversation("conv_hvs", "v_hvs")
+    r2 = svc.start("conv_hvs", "v_hvs", mode="single", question_id="T01")
+    rid2 = r2["round"]["round_id"]
+    svc.void("conv_hvs", "v_hvs", "T01", "题面有歧义")
+    with pytest.raises(IctError, match="已作废"):
+        svc.hint("conv_hvs", "v_hvs", "T01")
+    with pytest.raises(IctError, match="已作废"):
+        svc.reveal("conv_hvs", "v_hvs", "T01")
+    with pytest.raises(IctError, match="缺少题号"):
+        svc.hint("conv_hvs", "v_hvs", "")
+    with pytest.raises(IctError, match="缺少题号"):
+        svc.reveal("conv_hvs", "v_hvs", "")
+    assert load_round(rid2).state == "answering"
+
+
+def test_p1_4_empty_completed_round_export_skips_archive_script(ict_env, tmp_path, monkeypatch):
+    import app.services.ict_training_service as svc_module
+
+    tiny_bank = tmp_path / "tiny-empty-export.md"
+    tiny_bank.write_text(
+        "# 内置题库\n\n## 业务方向\n\n| 方向 | 题号 |\n| --- | --- |\n| 演示 | T01 |\n\n"
+        "## T01 演示题\n\n### 题面\n\n请判断输出。\n\n```python\nprint(1)\n```\n\n"
+        "- A `1`\n- B `2`\n- C `3`\n- D `4`\n\n### 判题卡\n\n- 正解 A\n- 恒为 1。\n",
+        encoding="utf-8",
+    )
+    make_conversation("conv_ee", "v_ee")
+    svc = IctTrainingService(question_bank_path=str(tiny_bank))
+    r = svc.start("conv_ee", "v_ee", mode="simulation", question_count=1)
+    rid = r["round"]["round_id"]
+    svc.void("conv_ee", "v_ee", "T01", "全部作废")
+    first = svc.submit("conv_ee", "v_ee")
+    assert first["round"]["state"] == "completed" and first["archive"] is None
+
+    called = {"n": 0}
+    orig_run = svc_module.subprocess.run
+
+    def fail_if_called(*args, **kwargs):
+        called["n"] += 1
+        raise AssertionError("0 道有效题的完成轮次二次 submit(export=True) 不应调用归档脚本")
+
+    monkeypatch.setattr(svc_module.subprocess, "run", fail_if_called)
+    second = svc.submit("conv_ee", "v_ee", round_id=rid, export=True)
+    monkeypatch.setattr(svc_module.subprocess, "run", orig_run)
+    assert called["n"] == 0
+    assert second["round"]["state"] == "completed"
+    assert second["archive"] is None and second["archive_error"] == ""
+    assert "不生成归档" in second["message"]
+
+
+# ---------------------------------------------------------------------------
+# P0-1：_resolve_qid 显示序号优先级回归
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_qid_prefers_display_no_over_bank_id_in_default_simulation(ict_env):
+    make_conversation("conv_qid", "v_qid")
+    svc = IctTrainingService()
+    r = svc.start("conv_qid", "v_qid", mode="simulation")
+    qs = r["round"]["questions"]
+    mapping = [(q["display_no"], q["question_id"]) for q in qs]
+    assert mapping == [(1, "T01"), (2, "T02"), (3, "T05"), (4, "T07"), (5, "T09")]
+
+    # answer("5") 必须命中第 5 题 T09，绝不能误判到第 3 题 T05
+    a5 = svc.answer("conv_qid", "v_qid", [{"question_id": "5", "choice": answer_of("T09")}])
+    assert a5["recorded"] is True
+    assert a5["received"] == [{"question_id": "T09", "display_no": 5, "recorded": True}]
+    stored = json.loads(load_round(r["round"]["round_id"]).answers_json)
+    assert "T09" in stored and "T05" not in stored
+
+    # hint / reveal / void 传 "5" 命中 T09，传 "T05" / "t5" 命中 T05
+    assert svc.hint("conv_qid", "v_qid", "5")["question_id"] == "T09"
+    assert svc.hint("conv_qid", "v_qid", "T05")["question_id"] == "T05"
+    assert svc.hint("conv_qid", "v_qid", "t5")["question_id"] == "T05"
+    assert svc.reveal("conv_qid", "v_qid", "5")["question_id"] == "T09"
+    assert svc.reveal("conv_qid", "v_qid", "T05")["question_id"] == "T05"
+
+    # void 分别验证 "5" -> T09、"T05" -> T05（使用独立轮次避免互相影响）
+    make_conversation("conv_qid_v1", "v_qid")
+    r_v1 = svc.start("conv_qid_v1", "v_qid", mode="simulation")
+    assert [(q["display_no"], q["question_id"]) for q in r_v1["round"]["questions"]] == mapping
+    assert svc.void("conv_qid_v1", "v_qid", "5", "测试作废第 5 题")["question_id"] == "T09"
+    assert svc.void("conv_qid_v1", "v_qid", "T05", "测试作废 T05")["question_id"] == "T05"
+
+    # answer 传 "T05" 命中第 3 题 T05
+    make_conversation("conv_qid_a2", "v_qid")
+    r_a2 = svc.start("conv_qid_a2", "v_qid", mode="simulation")
+    assert [(q["display_no"], q["question_id"]) for q in r_a2["round"]["questions"]] == mapping
+    a_t05 = svc.answer("conv_qid_a2", "v_qid", [{"question_id": "T05", "choice": answer_of("T05")}])
+    assert a_t05["received"] == [{"question_id": "T05", "display_no": 3, "recorded": True}]
+
+    # 超出本轮显示序号范围的纯数字（如含 T15 时传 "15"）仍可回退命中题库题号；不存在则报错
+    synthetic_qset = {
+        "questions": [
+            {"question_id": "T05", "public": {"display_no": 1}},
+            {"question_id": "T15", "public": {"display_no": 2}},
+        ]
+    }
+    assert svc._resolve_qid("1", synthetic_qset, {}) == ("T05", "")
+    assert svc._resolve_qid("2", synthetic_qset, {}) == ("T15", "")
+    assert svc._resolve_qid("15", synthetic_qset, {}) == ("T15", "")
+    assert svc._resolve_qid("T05", synthetic_qset, {}) == ("T05", "")
+    assert svc._resolve_qid("t15", synthetic_qset, {}) == ("T15", "")
+    assert svc._resolve_qid("99", synthetic_qset, {})[0] is None
+    assert svc._resolve_qid("²", synthetic_qset, {})[0] is None
 
 
 # ---------------------------------------------------------------------------

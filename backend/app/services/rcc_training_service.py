@@ -45,15 +45,23 @@ import yaml
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.core.config import settings
-from app.core.llm_factory import build_chat_llm
+from app.core.llm_factory import _thinking_supported, build_chat_llm
 from app.core.model_scope import current_chat_model
-from app.core.ownership import can_access, require_writable
+from app.core.ownership import (
+    ADMIN_OWNER,
+    ADMIN_OWNER_KEY,
+    DEMO_OWNER,
+    LEGACY_OWNER,
+    can_access,
+    require_writable,
+)
 from app.repositories import (
     ConversationRepository,
     DatabaseManager,
     RccRound,
     RccRoundRepository,
 )
+from app.repositories.ict_round_repository import IctRoundRepository
 from app.repositories.rcc_round_repository import (
     ALL_STATES,
     DEVELOPMENT_SKIPPED,
@@ -277,46 +285,79 @@ class RccValidatorError(RccError):
 # ---------------------------------------------------------------------------
 
 _LOCKS_GUARD = threading.Lock()
-_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS: dict[str, list[Any]] = {}
 
 
 @contextmanager
 def _named_lock(key: str):
     with _LOCKS_GUARD:
-        lock = _LOCKS.setdefault(key, threading.RLock())
-    lock.acquire()
+        entry = _LOCKS.get(key)
+        if entry is None:
+            entry = [threading.RLock(), 0]
+            _LOCKS[key] = entry
+        entry[1] += 1
+        lock = entry[0]
+    acquired = False
     try:
+        lock.acquire()
+        acquired = True
         yield
     finally:
-        lock.release()
+        if acquired:
+            lock.release()
+        with _LOCKS_GUARD:
+            entry[1] -= 1
+            if entry[1] == 0 and _LOCKS.get(key) is entry:
+                _LOCKS.pop(key, None)
 
 
 @contextmanager
 def _file_lock(lock_path: str, timeout: float = 5.0):
-    """owner 级写锁：O_CREAT|O_EXCL 锁文件 + 超时；异常自动清理。"""
-    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except FileExistsError:
+    """owner 级跨进程文件锁：OS 级非阻塞锁 + 超时，不 unlink 锁文件以避免 TOCTOU 竞态。"""
+    lock_dir = os.path.dirname(lock_path)
+    if lock_dir:
+        os.makedirs(lock_dir, exist_ok=True)
+    with open(lock_path, "a+b") as fh:
+        deadline = time.monotonic() + timeout
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                with contextlib.suppress(OSError):
+                    fh.write(b"\0")
+                    fh.flush()
+            while True:
+                fh.seek(0)
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise RccStorageError("索引写锁超时，请稍后重试")
+                    time.sleep(0.02)
             try:
-                if time.time() - os.path.getmtime(lock_path) > 30:
-                    os.unlink(lock_path)
-                    continue
-            except OSError:
-                pass
-            if time.monotonic() >= deadline:
-                raise RccStorageError("索引写锁超时，请稍后重试")
-            time.sleep(0.02)
-    try:
-        yield
-    finally:
-        with contextlib.suppress(OSError):
-            os.close(fd)
-        with contextlib.suppress(OSError):
-            os.unlink(lock_path)
+                yield
+            finally:
+                fh.seek(0)
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except (BlockingIOError, OSError):
+                    if time.monotonic() >= deadline:
+                        raise RccStorageError("索引写锁超时，请稍后重试")
+                    time.sleep(0.02)
+            try:
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 # ---------------------------------------------------------------------------
@@ -457,12 +498,19 @@ def load_rcc_stage_documents(state: str, direction: str) -> list[tuple[str, str]
     return docs
 
 
-def build_rcc_active_round_prompt(round_info: dict[str, Any], *, include_skill_guide: bool) -> str:
+def build_rcc_active_round_prompt(
+    round_info: dict[str, Any],
+    *,
+    include_skill_guide: bool,
+    include_protocol_header: bool = True,
+) -> str:
     """活跃/最近轮次注入：完整核心规则（按需）+ 当前阶段规则 + 阶段参考文档。"""
     state = str(round_info.get("state") or "")
     mode = str(round_info.get("mode") or MODE_INDEPENDENT)
     direction = str(round_info.get("direction") or DIRECTION_BUSINESS)
-    parts: list[str] = [RCC_PROTOCOL_HEADER]
+    parts: list[str] = []
+    if include_protocol_header:
+        parts.append(RCC_PROTOCOL_HEADER)
     if include_skill_guide:
         parts.append("--- 主指南 SKILL.md（完整）---\n\n" + skill_loader.load_skill(RCC_SKILL_NAME))
     hint = RCC_STAGE_HINTS.get(state, "按 rcc_training_tool 返回的状态与下一步处理。")
@@ -479,6 +527,18 @@ def build_rcc_active_round_prompt(round_info: dict[str, Any], *, include_skill_g
     for path, text in load_rcc_stage_documents(state, direction):
         parts.append(f"--- 阶段参考 {path}（已加载，无需重复读取同一文件）---\n{text}")
     return "\n\n".join(parts)
+
+
+def build_rcc_awaiting_mvp_hint(round_info: dict[str, Any]) -> str:
+    """awaiting_mvp 终态且未显式选 skill 时的精简提示（避免重复注入整篇 SKILL.md）。"""
+    round_id = str(round_info.get("round_id") or "")
+    return (
+        "【当前 RCC 轮次（刚完成复盘，待按需生成 MVP）】\n"
+        f"- round_id: {round_id}\n"
+        f"- state: {STATE_AWAITING_MVP}\n"
+        f'- 仅当用户明确说「给 MVP」时调用 `rcc_training_tool(action="mvp", round_id="{round_id}")`；'
+        "普通对话正常回答即可，未请求 MVP 不得自动生成。"
+    )
 
 
 def get_recent_round_for_conversation(conversation_id: str, owner_key: str) -> dict[str, Any] | None:
@@ -662,6 +722,12 @@ class RccTrainingService:
             raise RccValidationError("当前会话不可用")
         conv = self._conversations.get_by_conversation_id_for_update(session, conversation_id)
         if conv is None or not can_access(conv.owner_key, owner_key):
+            raise RccNotFoundError("会话不存在")
+        if owner_key == ADMIN_OWNER and conv.owner_key not in (
+            ADMIN_OWNER_KEY,
+            DEMO_OWNER,
+            LEGACY_OWNER,
+        ):
             raise RccNotFoundError("会话不存在")
         require_writable(conv.owner_key, owner_key)
         return conv
@@ -907,9 +973,28 @@ class RccTrainingService:
             "exceptions（字符串）、acceptable_simplifications（字符串）、"
             "acceptance（字符串）、answer_boundaries（字符串）。"
         )
-        raw = self._invoke_llm("card", system_prompt, user_prompt)
-        data = self._parse_json_object(raw, "出题")
-        return self._normalize_card(data)
+        last_err: RccModelError | None = None
+        for attempt in range(2):
+            prompt = user_prompt
+            if last_err is not None:
+                prompt = (
+                    f"{user_prompt}\n\n"
+                    f"【格式纠偏重试】上一次输出校验失败，具体原因：{last_err}。"
+                    "请严格修正该问题并重新输出单个合法 JSON 对象（不要 Markdown 代码块）："
+                    "确保 opening 为 2–4 句、domain/core_flow/acceptance 非空、"
+                    "ambiguities 至少 3 项。"
+                )
+            raw = self._invoke_llm("card", system_prompt, prompt)
+            try:
+                data = self._parse_json_object(raw, "出题")
+                return self._normalize_card(data)
+            except RccModelError as exc:
+                last_err = exc
+                if attempt == 0:
+                    logger.warning("RCC 出题输出未通过校验，触发 1 次格式纠偏重试：%s", exc)
+                    continue
+                raise
+        raise last_err or RccModelError("出题输出校验失败")  # pragma: no cover
 
     def _normalize_card(self, data: dict[str, Any]) -> dict[str, Any]:
         domain = _as_str(data.get("domain"))[:100]
@@ -1073,8 +1158,11 @@ class RccTrainingService:
             "mvp": 3000,
         }.get(kind, 2000)
         temperature = 0.7 if kind == "card" else 0.2
+        model = current_chat_model()
+        if not _thinking_supported(model) and max_tokens < settings.tencent_reasoning_min_max_tokens:
+            max_tokens = settings.tencent_reasoning_min_max_tokens
         llm = build_chat_llm(
-            model=current_chat_model(),
+            model=model,
             temperature=temperature,
             top_p=0.8,
             enable_thinking=False,
@@ -1127,7 +1215,15 @@ class RccTrainingService:
             "must_have",
             "mechanism-review",
             "mvp-reference",
-            "评分",
+            "评分标准",
+            "六维评分",
+            "评分维度",
+            "评分提示",
+            "澄清评分",
+            "复盘评分",
+            "正式复盘",
+            "打分",
+            "总分上限",
             "遗漏清单",
             "标准答案",
             "参考答案",
@@ -1210,9 +1306,10 @@ class RccTrainingService:
     ) -> None:
         try:
             with contextlib.suppress(Exception):
-                card_path = os.path.join(round_dir, "card.md")
-                if os.path.isfile(card_path):
-                    os.unlink(card_path)
+                for name in ("card.md", "transcript.md"):
+                    path = os.path.join(round_dir, name)
+                    if os.path.isfile(path):
+                        os.unlink(path)
                 if os.path.isdir(round_dir) and not os.listdir(round_dir):
                     os.rmdir(round_dir)
         finally:
@@ -1243,8 +1340,10 @@ class RccTrainingService:
                     domain=row.domain,
                     mode=row.mode,
                 )
+            now = _now()
             row.state = STATE_CLARIFYING
-            row.updated_at = _now()
+            row.index_updated_at = now
+            row.updated_at = now
             self._write_start_transcript(row, json.loads(row.card_json).get("opening", ""))
             self._repo.save(session, row)
             return self._start_response(row, json.loads(row.card_json))
@@ -1275,11 +1374,15 @@ class RccTrainingService:
 
         with _named_lock(f"conv:{conversation_id}"):
             recovery_id: str | None = None
+            db_domains: list[str] = []
             with self._tx() as session:
-                conv = self._conversations.get_by_conversation_id_for_update(session, conversation_id)
-                if conv is None or not can_access(conv.owner_key, owner_key):
-                    raise RccNotFoundError("会话不存在")
-                require_writable(conv.owner_key, owner_key)
+                self._check_conversation_writable(session, conversation_id, owner_key)
+                if IctRoundRepository().get_active_by_conversation(
+                    session, conversation_id, for_update=True
+                ) is not None:
+                    raise RccConflictError(
+                        "当前会话已有进行中的 ICT 训练，请先完成当前 ICT 训练或新建会话后再开始 RCC 训练"
+                    )
                 active = self._repo.get_active_by_conversation(session, conversation_id, lock=True)
                 if active is not None:
                     if active.state == STATE_SEALED and active.owner_key == owner and self._sealed_card_valid(active):
@@ -1294,6 +1397,11 @@ class RccTrainingService:
                             "该会话已有活跃的 RCC 训练，请继续当前训练或新建会话后再开始新训练"
                         )
                 if recovery_id is None:
+                    db_domains = [
+                        item.domain.strip()
+                        for item in self._repo.list_by_owner(session, owner)
+                        if (item.domain or "").strip()
+                    ]
                     self._repo.create_round(
                         session,
                         round_id=round_id,
@@ -1312,7 +1420,9 @@ class RccTrainingService:
                 return self._resume_sealed_start(recovery_id, owner_key, conversation_id)
 
             try:
-                history_domains = self._read_history_domains(data_root, owner_hash)
+                history_domains = list(
+                    dict.fromkeys([*self._read_history_domains(data_root, owner_hash), *db_domains])
+                )
                 card = self._generate_card(round_id, mode, direction, history_domains)
                 card_md = self._build_card_md(round_id, card, status=STATE_SEALED)
                 _atomic_write(os.path.join(round_dir, "card.md"), card_md)
@@ -1340,8 +1450,10 @@ class RccTrainingService:
                     row = self._require_round(session, round_id, owner_key, lock=True)
                     if row.state != STATE_SEALED:
                         raise RccConflictError("训练开局状态异常，请重试")
+                    now = _now()
                     row.state = STATE_CLARIFYING
-                    row.updated_at = _now()
+                    row.index_updated_at = now
+                    row.updated_at = now
                     self._write_start_transcript(row, card.get("opening", ""))
                     self._repo.save(session, row)
                     return self._start_response(row, card)
@@ -1444,14 +1556,18 @@ class RccTrainingService:
         expected_version: int,
         cleaned: str,
     ) -> dict[str, Any]:
-        # 阶段 2：事务外执行 LLM 与纯内容计算
-        card = None
-        try:
-            card = json.loads(snapshot_row.card_json or "{}")
-        except Exception as exc:  # noqa: BLE001
-            raise RccStorageError("隐藏业务卡数据损坏") from exc
-        history_text = self._read_transcript(round_dir)
-        reply = self._clarify_reply(snapshot_row, card, history_text, cleaned)
+        # 阶段 2：事务外区分卡壳求提示与有效主动提问；卡壳不调 LLM、不计 questions
+        is_stuck = self._is_stuck(cleaned)
+        if is_stuck:
+            reply = STUCK_REPLY
+        else:
+            card = None
+            try:
+                card = json.loads(snapshot_row.card_json or "{}")
+            except Exception as exc:  # noqa: BLE001
+                raise RccStorageError("隐藏业务卡数据损坏") from exc
+            history_text = self._read_transcript(round_dir)
+            reply = self._clarify_reply(snapshot_row, card, history_text, cleaned)
 
         # 阶段 3：短事务重新加锁校验版本与状态并提交
         with self._commit_tx() as session:
@@ -1463,11 +1579,12 @@ class RccTrainingService:
                 conversation_id=conversation_id,
                 conflict_message="澄清回复生成期间训练状态已变化，请重试",
             )
-            row.questions += 1
+            if not is_stuck:
+                row.questions += 1
             row.updated_at = _now()
             self._save_locked_row(session, row, expected_version=expected_version)
             committed = self._detach_round(row)
-            index_ctx = self._index_ctx(row)
+            index_ctx = None if is_stuck else self._index_ctx(row)
             result = {
                 "ok": True,
                 "action": "message",
@@ -1479,8 +1596,10 @@ class RccTrainingService:
                 "next": "可继续提问；需要结束时明确说「结束澄清」。",
             }
 
-        # 阶段 4：提交成功后再追加 transcript 并同步索引
+        # 阶段 4：提交成功后再追加 transcript；卡壳不重写 index.csv 的 questions 计数
         self._append_transcript_after_commit(round_dir, committed, "澄清阶段", cleaned, reply)
+        if index_ctx is None:
+            return result
         return self._finish_with_index_ctx(
             index_ctx, result, completed=["transcript", "database"]
         )
@@ -1495,7 +1614,8 @@ class RccTrainingService:
         expected_version: int,
         cleaned: str,
     ) -> dict[str, Any]:
-        # 阶段 2：机制特训直接给出固定引导；独立模拟/追问特训在事务外生成草稿内容
+        # 阶段 2：机制特训直接给出固定引导；独立模拟/追问特训在事务外生成草稿内容并暂存
+        staging_dir: str | None = None
         if snapshot_row.mode == MODE_MECHANISM:
             reply = (
                 "复述已记录。请自主选择 1–2 个核心模块讲述你的理解；"
@@ -1510,30 +1630,43 @@ class RccTrainingService:
                 "\n" if existing and not existing.endswith("\n") else ""
             ) + pending_entry
             draft = self._prepare_handoff_draft(snapshot_row, draft_transcript)
+            staging_dir = self._stage_handoff_draft_files(round_dir, draft)
             reply = draft["reply"]
             next_state = STATE_HANDOFF_DRAFT
 
-        # 阶段 3：短事务重新加锁校验版本与状态并提交
-        with self._commit_tx() as session:
-            row = self._require_round(session, round_id, owner_key, lock=True)
-            self._verify_locked_row(
-                row,
-                expected_version=expected_version,
-                expected_state=STATE_RECAPPING,
-                conversation_id=conversation_id,
-                conflict_message="复述处理期间训练状态已变化，请重试",
-            )
-            row.state = next_state
-            if draft is not None:
-                row.delivery_json = json.dumps(draft["delivery"], ensure_ascii=False)
-            row.updated_at = _now()
-            self._save_locked_row(session, row, expected_version=expected_version)
-            committed = self._detach_round(row)
-            mode = row.mode
+        # 阶段 3：短事务重新加锁校验版本与状态并提交；失败/冲突时清理暂存，不碰正式文件
+        try:
+            with self._commit_tx() as session:
+                row = self._require_round(session, round_id, owner_key, lock=True)
+                self._verify_locked_row(
+                    row,
+                    expected_version=expected_version,
+                    expected_state=STATE_RECAPPING,
+                    conversation_id=conversation_id,
+                    conflict_message="复述处理期间训练状态已变化，请重试",
+                )
+                row.state = next_state
+                if draft is not None:
+                    row.delivery_json = json.dumps(draft["delivery"], ensure_ascii=False)
+                row.updated_at = _now()
+                self._save_locked_row(session, row, expected_version=expected_version)
+                committed = self._detach_round(row)
+                mode = row.mode
+        except Exception:
+            if staging_dir:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
 
-        # 阶段 4：提交成功后写草稿文件、追加 transcript
-        if draft is not None:
-            self._write_handoff_draft_files(round_dir, draft)
+        # 阶段 4：提交成功后原子切换草稿文件、追加 transcript
+        if staging_dir is not None:
+            try:
+                self._switch_staged_draft_files(round_dir, staging_dir)
+            except Exception as exc:  # noqa: BLE001
+                raise RccError(
+                    f"交接草稿已提交数据库但正式文件切换未完成，调用 freeze 将自动修复：{exc}",
+                    completed=["database"],
+                    failed=["write_handoff", "write_delivery_review"],
+                ) from exc
         self._append_transcript_after_commit(round_dir, committed, "复述阶段", cleaned, reply)
 
         if draft is None:
@@ -1626,10 +1759,21 @@ class RccTrainingService:
                 failed=["index_csv"],
             ) from exc
 
+    def _mark_index_updated(self, round_id: str, owner_key: str) -> None:
+        if not round_id or not owner_key:
+            return
+        try:
+            with self._tx() as session:
+                row = self._repo.get_owned(session, round_id, owner_key, lock=True)
+                if row is not None:
+                    row.index_updated_at = _now()
+                    self._repo.save(session, row)
+        except Exception as exc:  # noqa: BLE001 索引已落盘，打时间戳失败不阻断返回
+            logger.warning("更新 rcc_rounds.index_updated_at 失败 round_id=%s: %s", round_id, type(exc).__name__)
+
     def _finish_with_index_ctx(self, ctx: dict[str, Any], result: dict[str, Any], *, completed: list[str]) -> dict[str, Any]:
         try:
             self._update_index_row(ctx["data_root"], ctx["owner_hash"], ctx["round_id"], ctx["values"])
-            return result
         except Exception as exc:  # noqa: BLE001
             message = str(exc) if isinstance(exc, RccError) else "索引写入失败"
             raise RccError(
@@ -1637,12 +1781,15 @@ class RccTrainingService:
                 completed=completed,
                 failed=["index_csv"],
             ) from exc
+        self._mark_index_updated(ctx.get("round_id", ""), ctx.get("owner_key", ""))
+        return result
 
     @staticmethod
     def _index_ctx(round_row: RccRound) -> dict[str, Any]:
         return {
             "data_root": round_row.data_root,
             "owner_hash": round_row.owner_hash,
+            "owner_key": round_row.owner_key,
             "round_id": round_row.round_id,
             "values": RccTrainingService._row_index_values(round_row),
         }
@@ -1796,6 +1943,81 @@ class RccTrainingService:
             "delivery_md": delivery_md,
             "reply": reply,
         }
+
+    _DRAFT_FILES = ("handoff.md", "handoff.json", "delivery-review.md")
+
+    def _stage_handoff_draft_files(self, round_dir: str, draft: dict[str, Any]) -> str:
+        """阶段 2：在独立 .draft-staging-* 目录写入 3 个草稿文件，不碰正式文件。"""
+        staging_dir = os.path.join(round_dir, f".draft-staging-{uuid.uuid4().hex[:16]}")
+        os.makedirs(staging_dir, exist_ok=False)
+        try:
+            self._write_handoff_files(staging_dir, draft["obj"], draft["body"])
+            _atomic_write(os.path.join(staging_dir, "delivery-review.md"), draft["delivery_md"])
+            return staging_dir
+        except Exception as exc:  # noqa: BLE001
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            if isinstance(exc, RccError):
+                raise
+            raise RccStorageError("交接草稿暂存失败，请重试", failed=["stage_draft"]) from exc
+
+    def _switch_staged_draft_files(self, round_dir: str, staging_dir: str) -> None:
+        """阶段 4：用 os.replace 将暂存草稿原子切换到正式位置后清理暂存目录。"""
+        round_real = os.path.realpath(round_dir)
+        staging_real = os.path.realpath(staging_dir)
+        if (
+            staging_real == round_real
+            or os.path.dirname(staging_real) != round_real
+            or not os.path.isdir(staging_dir)
+        ):
+            raise RccStorageError("草稿暂存目录不在当前轮次目录内")
+        for name in self._DRAFT_FILES:
+            src = os.path.join(staging_dir, name)
+            dst = os.path.join(round_dir, name)
+            if os.path.isfile(src):
+                os.replace(src, dst)
+            elif not os.path.isfile(dst):
+                raise RccStorageError(f"草稿暂存文件缺失：{name}")
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
+    @staticmethod
+    def _cleanup_stale_draft_staging_dirs(round_dir: str) -> None:
+        if not os.path.isdir(round_dir):
+            return
+        for name in os.listdir(round_dir):
+            if name.startswith(".draft-staging-"):
+                full = os.path.join(round_dir, name)
+                if os.path.isdir(full) and not os.path.islink(full):
+                    shutil.rmtree(full, ignore_errors=True)
+
+    def _repair_draft_files_if_needed(self, round_dir: str) -> None:
+        """若正式草稿文件缺失但存在可补齐 3 个文件的 .draft-staging-*，自动完成原子切换并清理。"""
+        if not os.path.isdir(round_dir):
+            return
+        if all(os.path.isfile(os.path.join(round_dir, name)) for name in self._DRAFT_FILES):
+            with contextlib.suppress(Exception):
+                self._cleanup_stale_draft_staging_dirs(round_dir)
+            return
+        complete_candidate: str | None = None
+        partial_candidate: str | None = None
+        for name in sorted(os.listdir(round_dir)):
+            if not name.startswith(".draft-staging-"):
+                continue
+            candidate = os.path.join(round_dir, name)
+            if not os.path.isdir(candidate) or os.path.islink(candidate):
+                continue
+            if all(os.path.isfile(os.path.join(candidate, f)) for f in self._DRAFT_FILES):
+                complete_candidate = candidate
+                break
+            if partial_candidate is None and all(
+                os.path.isfile(os.path.join(candidate, f)) or os.path.isfile(os.path.join(round_dir, f))
+                for f in self._DRAFT_FILES
+            ) and any(os.path.isfile(os.path.join(candidate, f)) for f in self._DRAFT_FILES):
+                partial_candidate = candidate
+        chosen = complete_candidate or partial_candidate
+        if chosen is not None:
+            self._switch_staged_draft_files(round_dir, chosen)
+            with contextlib.suppress(Exception):
+                self._cleanup_stale_draft_staging_dirs(round_dir)
 
     def _write_handoff_draft_files(self, round_dir: str, draft: dict[str, Any]) -> None:
         """在 DB 提交成功后写入交接草稿正式文件。"""
@@ -2233,6 +2455,8 @@ class RccTrainingService:
         if not round_id:
             raise RccValidationError("缺少 round_id")
         with _named_lock(f"round:{round_id}"):
+            idempotent_result: dict[str, Any] | None = None
+            repair_round_dir: str | None = None
             # 阶段 1：短事务校验状态并快照
             with self._tx() as session:
                 row = self._require_round(session, round_id, owner_key, lock=True)
@@ -2252,7 +2476,9 @@ class RccTrainingService:
                     STATE_AWAITING_MVP,
                     STATE_MVP_WRITTEN,
                 ):
-                    return {
+                    if row.state == STATE_HANDOFF_DRAFT:
+                        repair_round_dir = self._round_dir(row)
+                    idempotent_result = {
                         "ok": True,
                         "action": "end_mechanism",
                         "round_id": row.round_id,
@@ -2264,29 +2490,46 @@ class RccTrainingService:
                 else:
                     raise RccConflictError(f"当前阶段 {row.state} 不能结束机制讲述；需先完成澄清与复述")
 
-            # 阶段 2：事务外 LLM 生成交接草稿内容
+            if idempotent_result is not None:
+                if repair_round_dir is not None:
+                    self._repair_draft_files_if_needed(repair_round_dir)
+                return idempotent_result
+
+            # 阶段 2：事务外 LLM 生成交接草稿内容并写入独立暂存目录
             transcript_text = self._read_transcript(round_dir)
             draft = self._prepare_handoff_draft(snapshot_row, transcript_text)
+            staging_dir = self._stage_handoff_draft_files(round_dir, draft)
 
-            # 阶段 3：短事务重新加锁校验版本与状态并提交
-            with self._commit_tx() as session:
-                row = self._require_round(session, round_id, owner_key, lock=True)
-                self._verify_locked_row(
-                    row,
-                    expected_version=expected_version,
-                    expected_state=(STATE_EXPLAINING, STATE_AWAITING_END),
-                    conversation_id=conversation_id,
-                    conflict_message="结束机制讲述生成草稿期间训练状态已变化，请重试",
-                )
-                row.state = STATE_HANDOFF_DRAFT
-                row.delivery_json = json.dumps(draft["delivery"], ensure_ascii=False)
-                row.updated_at = _now()
-                self._save_locked_row(session, row, expected_version=expected_version)
-                committed = self._detach_round(row)
-                mode = row.mode
+            # 阶段 3：短事务重新加锁校验版本与状态并提交；失败/冲突时清理暂存，不碰正式文件
+            try:
+                with self._commit_tx() as session:
+                    row = self._require_round(session, round_id, owner_key, lock=True)
+                    self._verify_locked_row(
+                        row,
+                        expected_version=expected_version,
+                        expected_state=(STATE_EXPLAINING, STATE_AWAITING_END),
+                        conversation_id=conversation_id,
+                        conflict_message="结束机制讲述生成草稿期间训练状态已变化，请重试",
+                    )
+                    row.state = STATE_HANDOFF_DRAFT
+                    row.delivery_json = json.dumps(draft["delivery"], ensure_ascii=False)
+                    row.updated_at = _now()
+                    self._save_locked_row(session, row, expected_version=expected_version)
+                    committed = self._detach_round(row)
+                    mode = row.mode
+            except Exception:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                raise
 
-            # 阶段 4：提交成功后写草稿文件并追加 transcript
-            self._write_handoff_draft_files(round_dir, draft)
+            # 阶段 4：提交成功后原子切换草稿文件并追加 transcript
+            try:
+                self._switch_staged_draft_files(round_dir, staging_dir)
+            except Exception as exc:  # noqa: BLE001
+                raise RccError(
+                    f"交接草稿已提交数据库但正式文件切换未完成，重试 end_mechanism 或调用 freeze 将自动修复：{exc}",
+                    completed=["database"],
+                    failed=["write_handoff", "write_delivery_review"],
+                ) from exc
             self._append_transcript_after_commit(
                 round_dir, committed, "阶段指令", "结束机制讲述", draft["reply"]
             )
@@ -2344,6 +2587,7 @@ class RccTrainingService:
                         f"当前阶段 {row.state} 不能冻结交接；需先完成澄清/复述生成交接草稿"
                     )
                 else:
+                    self._repair_draft_files_if_needed(round_dir)
                     idempotent_row = None
                     delivery = self._load_delivery(row)
                     obj_draft = self._read_handoff_obj(row)
@@ -2518,6 +2762,7 @@ class RccTrainingService:
                         completed=["validate", "database", "write_handoff", "write_delivery_review"],
                         failed=["index_csv"],
                     ) from exc
+                self._mark_index_updated(committed_row.round_id, committed_row.owner_key)
                 snapshot = {
                     "round_id": committed_row.round_id,
                     "state": committed_row.state,
@@ -2610,8 +2855,12 @@ class RccTrainingService:
             with contextlib.suppress(Exception):
                 self._cleanup_stale_staging_dirs(round_dir)
             # 文件已与 DB 一致：尽力修复索引，保持原有幂等返回兼容
-            with contextlib.suppress(Exception):
+            try:
                 self._sync_index(row_snapshot)
+            except Exception:  # noqa: BLE001
+                pass
+            else:
+                self._mark_index_updated(row_snapshot.round_id, row_snapshot.owner_key)
             return
 
         if md_hash and json_hash:
@@ -2649,6 +2898,7 @@ class RccTrainingService:
                     completed=["validate", "database", "write_handoff", "write_delivery_review"],
                     failed=["index_csv"],
                 ) from exc
+            self._mark_index_updated(row_snapshot.round_id, row_snapshot.owner_key)
             return
 
         # 历史无哈希记录的旧冻结行：仅尽力同步索引
@@ -3059,7 +3309,10 @@ class RccTrainingService:
         if not round_id:
             raise RccValidationError("缺少 round_id")
         with _named_lock(f"round:{round_id}"):
-            # 1) 状态检查 + 进入 review / 幂等返回
+            # 1) 状态检查 + 按需修复未切换的 freeze 暂存 + 进入 review / 幂等返回
+            need_repair = False
+            repair_snapshot: RccRound | None = None
+            repair_dir = ""
             with self._tx() as session:
                 row = self._require_round(session, round_id, owner_key, lock=True)
                 self._require_conversation_match(row, conversation_id)
@@ -3074,18 +3327,58 @@ class RccTrainingService:
                 round_dir = self._round_dir(row)
                 md_path = os.path.join(round_dir, "handoff.md")
                 json_path = os.path.join(round_dir, "handoff.json")
-                if not (os.path.isfile(md_path) and os.path.isfile(json_path)):
-                    raise RccStorageError("冻结的 handoff 文件缺失，无法复盘")
-                if (
-                    _sha256_file(md_path) != row.handoff_md_sha256
-                    or _sha256_file(json_path) != row.handoff_json_sha256
-                ):
-                    raise RccConflictError("冻结的 handoff 已被修改，拒绝复盘")
-                if row.state == STATE_HANDOFF_FROZEN:
-                    row.state = STATE_REVIEW
-                row.development_status = DEVELOPMENT_SKIPPED
-                row.updated_at = _now()
-                self._repo.save(session, row)
+                files_missing = not (os.path.isfile(md_path) and os.path.isfile(json_path))
+                hash_mismatch = (
+                    not files_missing
+                    and (
+                        _sha256_file(md_path) != row.handoff_md_sha256
+                        or _sha256_file(json_path) != row.handoff_json_sha256
+                    )
+                )
+                if row.state == STATE_HANDOFF_FROZEN and (files_missing or hash_mismatch):
+                    need_repair = True
+                    repair_snapshot = self._detach_round(row)
+                    repair_dir = round_dir
+                else:
+                    if files_missing:
+                        raise RccStorageError("冻结的 handoff 文件缺失，无法复盘")
+                    if hash_mismatch:
+                        raise RccConflictError("冻结的 handoff 已被修改，拒绝复盘")
+                    if row.state == STATE_HANDOFF_FROZEN:
+                        row.state = STATE_REVIEW
+                    row.development_status = DEVELOPMENT_SKIPPED
+                    row.updated_at = _now()
+                    self._repo.save(session, row)
+
+            if need_repair and repair_snapshot is not None:
+                with contextlib.suppress(RccError):
+                    self._repair_frozen_snapshot_and_index(repair_snapshot, repair_dir)
+                with self._tx() as session:
+                    row = self._require_round(session, round_id, owner_key, lock=True)
+                    self._require_conversation_match(row, conversation_id)
+                    if row.state in TERMINAL_STATES:
+                        if row.state not in (STATE_AWAITING_MVP, STATE_MVP_WRITTEN):
+                            raise RccConflictError(f"当前阶段 {row.state} 不能复盘")
+                        return self._review_success_result(row)
+                    if row.state not in (STATE_HANDOFF_FROZEN, STATE_REVIEW):
+                        raise RccConflictError(
+                            f"当前阶段 {row.state} 不能复盘；只有 handoff_frozen 才允许进入 review"
+                        )
+                    round_dir = self._round_dir(row)
+                    md_path = os.path.join(round_dir, "handoff.md")
+                    json_path = os.path.join(round_dir, "handoff.json")
+                    if not (os.path.isfile(md_path) and os.path.isfile(json_path)):
+                        raise RccStorageError("冻结的 handoff 文件缺失，无法复盘")
+                    if (
+                        _sha256_file(md_path) != row.handoff_md_sha256
+                        or _sha256_file(json_path) != row.handoff_json_sha256
+                    ):
+                        raise RccConflictError("冻结的 handoff 已被修改，拒绝复盘")
+                    if row.state == STATE_HANDOFF_FROZEN:
+                        row.state = STATE_REVIEW
+                    row.development_status = DEVELOPMENT_SKIPPED
+                    row.updated_at = _now()
+                    self._repo.save(session, row)
 
             # 2) 先 reveal card（status: revealed），再生成评分
             completed_steps = ["claim_review"]
@@ -3183,13 +3476,15 @@ class RccTrainingService:
                     failed=["delivery_feedback"],
                 ) from exc
 
-            # 6) 状态收尾 awaiting_mvp
+            # 6) 状态收尾 awaiting_mvp（同步落库 index_updated_at）
             with self._tx() as session:
                 r3 = self._require_round(session, round_id, owner_key, lock=True)
+                now = _now()
+                r3.index_updated_at = now
                 if r3.state == STATE_REVIEW:
                     r3.state = STATE_AWAITING_MVP
-                    r3.updated_at = _now()
-                    self._repo.save(session, r3)
+                r3.updated_at = now
+                self._repo.save(session, r3)
                 final_row = r3
             return self._review_success_result(final_row)
 
@@ -3422,15 +3717,18 @@ class RccTrainingService:
         with _named_lock(f"conv:{conversation_id}"):
             with _named_lock(f"round:{round_id}"):
                 with self._tx() as session:
-                    # 先校验新会话归属与只读
-                    conv = self._conversations.get_by_conversation_id_for_update(session, conversation_id)
-                    if conv is None or not can_access(conv.owner_key, owner_key):
-                        raise RccNotFoundError("会话不存在")
-                    require_writable(conv.owner_key, owner_key)
+                    # 先校验新会话归属、管理员禁跨私有会话与只读
+                    self._check_conversation_writable(session, conversation_id, owner_key)
                     row = self._require_round(session, round_id, owner_key, lock=True)
                     if row.state == STATE_SEALED:
                         raise RccConflictError("该轮次开局尚未完成，无法恢复")
                     if row.conversation_id != conversation_id:
+                        if IctRoundRepository().get_active_by_conversation(
+                            session, conversation_id, for_update=True
+                        ) is not None:
+                            raise RccConflictError(
+                                "当前会话已有进行中的 ICT 训练，请先完成当前 ICT 训练或新建会话后再开始 RCC 训练"
+                            )
                         other = self._repo.get_active_by_conversation(
                             session, conversation_id, lock=True, exclude_round_id=round_id
                         )
@@ -3561,3 +3859,33 @@ class RccTrainingService:
                 "questions": row.questions,
                 "score": row.score,
             }
+
+    def cleanup_deleted_rounds(self, items: list[dict[str, Any]]) -> None:
+        """会话删除提交后的安全磁盘清理：删轮次目录并带锁移除 index.csv 对应行。"""
+        for item in items or []:
+            round_id = str(item.get("round_id") or "")
+            data_root = str(item.get("data_root") or "")
+            owner_hash = str(item.get("owner_hash") or "")
+            round_relpath = str(item.get("round_relpath") or "")
+            try:
+                if not (_ROUND_ID_PATTERN.fullmatch(round_id) and data_root and owner_hash and round_relpath):
+                    continue
+                root = os.path.realpath(os.path.abspath(data_root))
+                owner_dir = self._owner_dir(data_root, owner_hash)
+                rel = round_relpath.replace("\\", "/")
+                parts = rel.split("/")
+                if rel.startswith("/") or any(part in ("", ".", "..") for part in parts):
+                    logger.warning("跳过非法 RCC 轮次清理路径 round_id=%s", round_id)
+                    continue
+                round_dir = os.path.realpath(os.path.join(root, *parts))
+                if (
+                    os.path.commonpath([root, round_dir]) != root
+                    or os.path.commonpath([owner_dir, round_dir]) != owner_dir
+                    or round_dir == owner_dir
+                ):
+                    logger.warning("跳过越界 RCC 轮次清理路径 round_id=%s", round_id)
+                    continue
+                shutil.rmtree(round_dir, ignore_errors=True)
+                self._remove_index_row(data_root, owner_hash, round_id)
+            except Exception as exc:  # noqa: BLE001 单个磁盘清理失败只记告警
+                logger.warning("清理 RCC 轮次磁盘产物失败 round_id=%s: %s", round_id, exc)

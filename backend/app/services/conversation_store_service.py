@@ -32,6 +32,8 @@ from app.repositories import (
     ResumeGeneration,
     ResumeVersion,
     CandidateProfile,
+    RccRound,
+    IctRound,
 )
 
 
@@ -655,7 +657,10 @@ class ConversationStoreService:
         单事务级联删除；文件与向量索引由路由层在事务成功后清理。
         """
         from sqlalchemy import delete as sql_delete
+        from sqlalchemy import select as sql_select
 
+        rcc_cleanup: list[dict[str, str]] = []
+        ict_cleanup: list[dict[str, str]] = []
         session = self.database_manager.get_session()
         try:
             with session.begin():
@@ -686,10 +691,31 @@ class ConversationStoreService:
                 session.execute(
                     sql_delete(CandidateProfile).where(CandidateProfile.conversation_id == conversation_id)
                 )
+                rcc_cleanup = [
+                    {
+                        "round_id": row.round_id,
+                        "data_root": row.data_root,
+                        "owner_hash": row.owner_hash,
+                        "round_relpath": row.round_relpath,
+                    }
+                    for row in session.execute(
+                        sql_select(RccRound).where(RccRound.conversation_id == conversation_id)
+                    ).scalars().all()
+                ]
+                ict_cleanup = [
+                    {
+                        "round_id": row.round_id,
+                        "data_root": row.data_root,
+                        "owner_hash": row.owner_hash,
+                    }
+                    for row in session.execute(
+                        sql_select(IctRound).where(IctRound.conversation_id == conversation_id)
+                    ).scalars().all()
+                ]
+                session.execute(sql_delete(RccRound).where(RccRound.conversation_id == conversation_id))
+                session.execute(sql_delete(IctRound).where(IctRound.conversation_id == conversation_id))
                 # Agent 任务与追加队列：它们没有外键，不级联就会变成永远没人清的孤儿行。
                 # 队列表只认 run_id，所以要先按会话取 run_id 再删。
-                from sqlalchemy import select as sql_select
-
                 run_ids = [
                     row[0]
                     for row in session.execute(
@@ -715,7 +741,13 @@ class ConversationStoreService:
                 session.delete(conversation)
         finally:
             session.close()
-        return {"conversation_id": conversation_id}
+        return {
+            "conversation_id": conversation_id,
+            "_cleanup": {
+                "rcc_rounds": rcc_cleanup,
+                "ict_rounds": ict_cleanup,
+            },
+        }
 
     @classmethod
     def _strip_image_markdown(cls, content: str) -> str:

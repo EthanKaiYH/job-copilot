@@ -126,6 +126,7 @@ from app.services import context_compression_scheduler as compression_scheduler
 from app.services.context_verification_service import ContextVerificationService
 from app.core.config import settings
 from app.tools import WebSearchTool, WordDocumentTool, HtmlDocumentTool, JdParserTool, ResumeScoreTool, ProjectRewriteTool, MockInterviewTool, SkillTool, ResumeGenerateTool, RccTrainingTool, IctTrainingTool
+from app.repositories.rcc_round_repository import ACTIVE_STATES as RCC_ACTIVE_STATES
 from app.services import rcc_training_service
 from app.utils import ResourceUtils
 from app.utils import skill_loader
@@ -233,7 +234,7 @@ class ConversationChatService:
             submitted,
         )
 
-    def _prepare_chat(self, conversation_id, query, mode, image_urls):
+    def _prepare_chat(self, conversation_id, query, mode, image_urls, skill: str = ""):
         """公共前置流程：模式归一、历史压缩、上下文检索、用户消息组装。"""
         normalized_mode = mode if mode in {"agent", "rag", "memory"} else "agent"
         effective_query = (query or "").strip() or "请描述图片内容。"
@@ -275,7 +276,7 @@ class ConversationChatService:
                     conversation_id, new_summary, new_watermark
                 )
 
-        if normalized_mode == "memory":
+        if normalized_mode == "memory" or self._is_training_turn(conversation_id, skill):
             context = ""
             source_docs = []
         else:
@@ -386,11 +387,54 @@ class ConversationChatService:
                 )
         return [messages[0], SystemMessage(content=body), *messages[1:]]
 
+    _TRAINING_SKILLS = frozenset({
+        rcc_training_service.RCC_SKILL_NAME,
+        "interview-code-tracing",
+    })
+    _TRAINING_TOOLS = frozenset({
+        "rcc_training_tool",
+        "ict_training_tool",
+    })
+
+    @staticmethod
+    def _has_active_ict_round(conversation_id: str) -> bool:
+        if not conversation_id:
+            return False
+        try:
+            from app.services.ict_training_service import IctTrainingService
+
+            return bool(IctTrainingService().active_round_hint(conversation_id, current_owner_key()))
+        except Exception:
+            logger.debug("检测活跃 ICT 轮次失败，按无活跃轮次处理", exc_info=True)
+            return False
+
+    @classmethod
+    def _is_training_turn(cls, conversation_id: str, skill: str = "") -> bool:
+        """显式选 RCC/ICT 技能，或当前会话存在活跃 RCC/ICT 轮次时跳过无关 RAG。"""
+        if skill in cls._TRAINING_SKILLS:
+            return True
+        if not conversation_id:
+            return False
+        owner_key = current_owner_key()
+        if owner_key:
+            try:
+                info = rcc_training_service.get_recent_round_for_conversation(conversation_id, owner_key)
+                if info and info.get("state") in RCC_ACTIVE_STATES:
+                    return True
+            except Exception:
+                logger.debug("检测活跃 RCC 轮次失败，忽略", exc_info=True)
+            if cls._has_active_ict_round(conversation_id):
+                return True
+        return False
+
     def _apply_rcc_active_round(self, messages: list, conversation_id: str, skill: str) -> list:
         """会话存在活跃/最近 RCC 轮次时，从数据库恢复状态并注入提示词。
 
         不依赖前端每次重复传 skill；异常只告警，不影响普通聊天。
-        若请求显式选择了其他技能且 RCC 轮次已处于终态（awaiting_mvp / mvp_written），跳过注入避免提示词污染。
+        - 显式选 RCC：不再重复注入 RCC_PROTOCOL_HEADER 与 SKILL.md 全文；
+        - mvp_written 且未显式选 RCC：跳过注入，避免彻底结束后的轮次污染普通聊天；
+        - awaiting_mvp 且显式选其他技能：跳过注入；
+        - awaiting_mvp 且未显式选 skill：若有活跃 ICT 轮次则跳过，否则仅注入精简提示。
         """
         try:
             info = rcc_training_service.get_recent_round_for_conversation(
@@ -398,15 +442,22 @@ class ConversationChatService:
             )
             if not info or info.get("state") == "sealed":
                 return messages
-            if (
-                skill
-                and skill != rcc_training_service.RCC_SKILL_NAME
-                and info.get("state") in ("awaiting_mvp", "mvp_written")
-            ):
-                return messages
-            include_guide = skill != rcc_training_service.RCC_SKILL_NAME
+            state = info.get("state")
+            is_explicit_rcc = skill == rcc_training_service.RCC_SKILL_NAME
+            if not is_explicit_rcc:
+                if state == "mvp_written":
+                    return messages
+                if skill and state == "awaiting_mvp":
+                    return messages
+                if not skill and state == "awaiting_mvp":
+                    if self._has_active_ict_round(conversation_id):
+                        return messages
+                    body = rcc_training_service.build_rcc_awaiting_mvp_hint(info)
+                    return [messages[0], SystemMessage(content=body), *messages[1:]]
             body = rcc_training_service.build_rcc_active_round_prompt(
-                info, include_skill_guide=include_guide
+                info,
+                include_skill_guide=not is_explicit_rcc,
+                include_protocol_header=not is_explicit_rcc,
             )
             return [messages[0], SystemMessage(content=body), *messages[1:]]
         except Exception as exc:  # noqa: BLE001 注入失败不能影响聊天
@@ -484,7 +535,7 @@ class ConversationChatService:
             context,
             source_docs,
             user_content,
-        ) = self._prepare_chat(conversation_id, query, mode, image_urls)
+        ) = self._prepare_chat(conversation_id, query, mode, image_urls, skill)
 
         # 同一会话只允许一个运行中任务，非流式也必须遵守：流式正在跑时若放一个
         # 非流式请求进来，两边会往同一个会话并发写消息，历史顺序直接乱掉。
@@ -504,6 +555,7 @@ class ConversationChatService:
             # 3. 生成回答
             files: list[dict] = []
             tool_warnings: list[str] = []
+            called_tools: set[str] = set()
             try:
                 if normalized_image_urls:
                     with span("answer", multimodal=True):
@@ -523,7 +575,10 @@ class ConversationChatService:
                     if normalized_mode == "agent":
                         # 一次请求一个预算对象，传给 _invoke_agent 统一计数
                         answer, files, tool_warnings = self._invoke_agent(
-                            prompt_messages, effective_query, budget=AgentBudget.from_settings()
+                            prompt_messages,
+                            effective_query,
+                            budget=AgentBudget.from_settings(),
+                            called_tools=called_tools,
                         )
                     else:
                         with span("answer"):
@@ -537,12 +592,13 @@ class ConversationChatService:
 
             answer = answer or self._fallback_answer(tool_warnings)
             answer = self._guard_fake_artifact_claim(answer, files)
+            used_training_tool = bool(called_tools & self._TRAINING_TOOLS)
 
             # 4. 上下文验证 + 引用添加（仅在有检索上下文时执行）
-            #    有文件产物时跳过，理由同 chat_stream：回答里没有可校验的事实断言
+            #    有文件产物或触发训练工具时跳过，避免无关事实校验污染训练回复
             verification_result = None
             cited_answer = answer
-            if context and normalized_mode != "memory" and not files:
+            if context and normalized_mode != "memory" and not files and not used_training_tool:
                 try:
                     with span("verify"):
                         verify_report = self.context_verification_service.generate_verification_report(
@@ -573,8 +629,8 @@ class ConversationChatService:
                 "original_answer": answer,
                 "conversation": detail,
                 "verification": verification_result,
-                # 同 chat_stream：产出文件的那一轮不返回检索来源，避免误读成"参考了旧简历"
-                "sources": [] if files else source_docs,
+                # 同 chat_stream：产出文件或触发训练工具的那一轮不返回无关检索来源
+                "sources": [] if (files or used_training_tool) else source_docs,
                 "files": files,
                 # 工具链异常结束的告警；API 层弹出后转为信封 degraded/warnings
                 "warnings": tool_warnings,
@@ -612,7 +668,7 @@ class ConversationChatService:
             context,
             source_docs,
             user_content,
-        ) = self._prepare_chat(conversation_id, query, mode, image_urls)
+        ) = self._prepare_chat(conversation_id, query, mode, image_urls, skill)
 
         # 只有 agent 模式建任务：追加指令的语义是"停掉还没启动的工具"，
         # rag/memory 没有工具链，所谓的"中断"只能等当前回答结束，
@@ -648,6 +704,7 @@ class ConversationChatService:
 
             files: list[dict] = []
             tool_warnings: list[str] = []
+            called_tools: set[str] = set()
             gate = SteeringGate(
                 run_service, run_id, interval=self._STEERING_POLL_INTERVAL
             ) if run_service is not None else None
@@ -714,6 +771,7 @@ class ConversationChatService:
                         for ev in self._run_tool_rounds(
                             messages, tool_result, effective_query, gate,
                             initial_tool_calls=first_calls, budget=budget,
+                            called_tools=called_tools,
                         ):
                             yield ev
                         final_answer = tool_result.get("answer", "")
@@ -769,7 +827,10 @@ class ConversationChatService:
                                 "data": {"reason": "steering"},
                             }
                         tool_result.clear()
-                        for ev in self._run_tool_rounds(messages, tool_result, effective_query, gate, budget=budget):
+                        for ev in self._run_tool_rounds(
+                            messages, tool_result, effective_query, gate,
+                            budget=budget, called_tools=called_tools,
+                        ):
                             yield ev
                         next_answer = tool_result.get("answer", "")
                         files = tool_result.get("files", files)
@@ -818,11 +879,10 @@ class ConversationChatService:
                     conversation_id, owner_key=current_owner_key()
                 )
 
+            used_training_tool = bool(called_tools & self._TRAINING_TOOLS)
             # done 先发：验证还要跑一次 LLM（实测 3~8 秒），不能让它挡在回答前面
-            # 有文件产物时不发 sources：生成类任务（简历/导学）的检索结果和回答没有
-            # 因果关系——简历走 resume_generate_tool 读会话素材，导学靠技能指南。
-            # 照发只会让用户以为"它去翻了我上传的旧简历"。与下面 context 校验的判断一致。
-            if source_docs and not files:
+            # 有文件产物或触发训练工具时不发无关 sources
+            if source_docs and not files and not used_training_tool:
                 yield {"event": "sources", "data": {"sources": source_docs}}
             if files:
                 yield {"event": "files", "data": {"files": files}}
@@ -839,10 +899,8 @@ class ConversationChatService:
                 done_data["warnings"] = tool_warnings
             yield {"event": "done", "data": done_data}
 
-            # 产出文件的那一轮不做上下文校验：回答只是"已生成 + 下载链接"，
-            # 没有可被文档反驳的事实断言，引用标注也无从标起。实测这一跳要再跑
-            # 一次 LLM（5~33 秒）——纯烧额度，还让 SSE 连接多挂几十秒。
-            if context and normalized_mode != "memory" and not files:
+            # 产出文件或触发训练工具的那一轮不做上下文校验
+            if context and normalized_mode != "memory" and not files and not used_training_tool:
                 try:
                     with span("verify"):
                         verify_report = self.context_verification_service.generate_verification_report(
@@ -1019,6 +1077,7 @@ class ConversationChatService:
     def _run_tool_rounds(
         self, messages: list, result: dict, query: str = "", gate=None, initial_tool_calls=None,
         budget: AgentBudget | None = None,
+        called_tools: set[str] | None = None,
     ):
         """首轮流式命中工具调用后，继续执行工具轮。
 
@@ -1147,6 +1206,8 @@ class ConversationChatService:
                     "data": {"name": name, "step": step, "round": round_no + 1, "max_rounds": self._MAX_TOOL_ROUNDS},
                 }
                 content, failed = self._execute_tool_call(tool_call, budget)
+                if called_tools is not None and name:
+                    called_tools.add(name)
                 if failed:
                     warnings.append(f"工具 {name} 执行失败")
                 tool_outputs.append((name, content))
@@ -1255,45 +1316,96 @@ class ConversationChatService:
 
     @classmethod
     def _collect_artifacts(cls, content: Any) -> list[dict]:
-        """汇总工具本轮可交付的下载文件：html_document_tool 单产物 + RCC 公开产物。
+        """汇总工具本轮可交付的下载文件：html_document_tool 单产物 + RCC / ICT 公开产物。
 
-        RCC 工具返回的是 `round_id` + 已核实在磁盘存在的 `artifacts` 文件名列表，
-        文件经 `/api/v1/training/rcc/rounds/{round_id}/artifacts/{name}`（带归属与
-        白名单校验）下载。若只认 `artifact` 单对象，RCC 明明落了盘，`files` 仍为空，
-        会被 `_guard_fake_artifact_claim` 误追加「没有生成任何可下载的文件」。
+        - RCC 工具返回顶层 `round_id` + 已核实在磁盘存在的 `artifacts` 文件名列表，
+          经 `/api/v1/training/rcc/rounds/{round_id}/artifacts/{name}` 下载。
+        - ICT `submit` 返回 `ok: true` 且 `archive: {status: "success", round_id, artifacts}`，
+          只接受白名单文件名且 URL 与服务端规范路径完全一致的产物。
         """
         items: list[dict] = []
+        seen_urls: set[str] = set()
         single = cls._collect_artifact(content)
         if single:
             items.append(single)
-        if isinstance(content, str) and '"artifacts"' in content and '"round_id"' in content:
-            try:
-                payload = json.loads(content)
-            except (ValueError, TypeError):
-                payload = None
+            if single.get("url"):
+                seen_urls.add(single["url"])
+        if not (isinstance(content, str) and '"artifacts"' in content and '"round_id"' in content):
+            return items
+        try:
+            payload = json.loads(content)
+        except (ValueError, TypeError):
+            return items
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            return items
+
+        # 1) RCC 公开产物
+        if (
+            isinstance(payload.get("round_id"), str)
+            and re.fullmatch(r"rcc_[A-Za-z0-9_-]{1,60}", payload["round_id"])
+            and isinstance(payload.get("artifacts"), list)
+        ):
+            allowed = set(rcc_training_service.ALL_ARTIFACT_NAMES)
+            round_id = payload["round_id"]
+            for name in payload["artifacts"]:
+                if not isinstance(name, str) or name not in allowed:
+                    continue
+                url = f"/api/v1/training/rcc/rounds/{round_id}/artifacts/{name}"
+                if url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                ext = name.rsplit(".", 1)[-1] if "." in name else "md"
+                items.append({
+                    "name": name,
+                    "url": url,
+                    "size": 0,
+                    "format": ext,
+                })
+
+        # 2) ICT 归档产物（submit 在顶层 archive；status/resume 在 round.archive；延迟导入避免循环依赖）
+        archive = payload.get("archive")
+        if not isinstance(archive, dict) and isinstance(payload.get("round"), dict):
+            archive = payload["round"].get("archive")
+        if isinstance(archive, dict) and archive.get("status") == "success":
+            from app.services.ict_training_service import (
+                ARTIFACT_NAMES as ICT_ARTIFACT_NAMES,
+                ARTIFACT_URL_PREFIX as ICT_ARTIFACT_URL_PREFIX,
+                ROUND_ID_PATTERN as ICT_ROUND_ID_PATTERN,
+            )
+
+            ict_round_id = archive.get("round_id")
+            ict_artifacts = archive.get("artifacts")
             if (
-                isinstance(payload, dict)
-                and payload.get("ok") is True
-                and isinstance(payload.get("round_id"), str)
-                and re.fullmatch(r"rcc_[A-Za-z0-9_-]{1,60}", payload["round_id"])
-                and isinstance(payload.get("artifacts"), list)
+                isinstance(ict_round_id, str)
+                and ICT_ROUND_ID_PATTERN.fullmatch(ict_round_id)
+                and isinstance(ict_artifacts, list)
             ):
-                allowed = set(rcc_training_service.ALL_ARTIFACT_NAMES)
-                round_id = payload["round_id"]
-                for name in payload["artifacts"]:
-                    if not isinstance(name, str) or name not in allowed:
+                allowed_ict = set(ICT_ARTIFACT_NAMES)
+                for entry in ict_artifacts:
+                    if not isinstance(entry, dict):
                         continue
-                    ext = name.rsplit(".", 1)[-1] if "." in name else "md"
+                    name = entry.get("name")
+                    if not isinstance(name, str) or name not in allowed_ict:
+                        continue
+                    expected_url = f"{ICT_ARTIFACT_URL_PREFIX}/{ict_round_id}/artifacts/{name}"
+                    if entry.get("url") != expected_url or expected_url in seen_urls:
+                        continue
+                    seen_urls.add(expected_url)
+                    ext = name.rsplit(".", 1)[-1] if "." in name else ""
                     items.append({
                         "name": name,
-                        "url": f"/api/v1/training/rcc/rounds/{round_id}/artifacts/{name}",
+                        "url": expected_url,
                         "size": 0,
                         "format": ext,
                     })
         return items
 
     def _invoke_agent(
-        self, messages: list, query: str = "", budget: AgentBudget | None = None
+        self,
+        messages: list,
+        query: str = "",
+        budget: AgentBudget | None = None,
+        called_tools: set[str] | None = None,
     ) -> tuple[str, list[dict], list[str]]:
         """执行工具轮直到拿到最终回答，同时回收本轮落盘的文件产物与告警。
 
@@ -1356,6 +1468,8 @@ class ConversationChatService:
                     break
                 budget.note_tool_call()
                 content, failed = self._execute_tool_call(tool_call, budget)
+                if called_tools is not None and tool_call.get("name"):
+                    called_tools.add(tool_call.get("name"))
                 if failed:
                     warnings.append(f"工具 {tool_call.get('name')} 执行失败")
                 tool_outputs.append((tool_call.get("name") or "", content))

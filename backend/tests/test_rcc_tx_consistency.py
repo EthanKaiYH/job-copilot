@@ -667,11 +667,22 @@ def test_rcc_acc_06_terminal_round_explicit_other_skill_skips_rcc_prompt(env, te
             assert out is messages
             assert all("【当前 RCC 轮次" not in getattr(m, "content", "") for m in out)
 
-        # 未显式选择其他技能（空 skill）或显式 RCC 时保持原有注入行为
+        # 空 skill：awaiting_mvp 仅注入精简提示；mvp_written 彻底跳过不再污染普通聊天
         empty_skill_out = chat._apply_rcc_active_round(messages, cid, "")
-        assert len(empty_skill_out) == 3 and "【当前 RCC 轮次" in empty_skill_out[1].content
+        if terminal_state == "awaiting_mvp":
+            assert len(empty_skill_out) == 3
+            assert "【当前 RCC 轮次" in empty_skill_out[1].content
+            assert f"- round_id: {rid}" in empty_skill_out[1].content
+            assert "主指南 SKILL.md" not in empty_skill_out[1].content
+            assert "references/mvp-isolation.md" not in empty_skill_out[1].content
+            assert rts.RCC_PROTOCOL_HEADER not in empty_skill_out[1].content
+        else:
+            assert empty_skill_out is messages
+
+        # 显式 RCC：仍注入当前轮次信息，但不重复拼接 RCC_PROTOCOL_HEADER
         rcc_skill_out = chat._apply_rcc_active_round(messages, cid, rts.RCC_SKILL_NAME)
         assert len(rcc_skill_out) == 3 and f"- round_id: {rid}" in rcc_skill_out[1].content
+        assert rts.RCC_PROTOCOL_HEADER not in rcc_skill_out[1].content
 
     # 非终态轮次即使显式选择其他技能也保持原有注入（不受影响）
     cid2 = env.create_conversation("v_alice")
@@ -679,3 +690,147 @@ def test_rcc_acc_06_terminal_round_explicit_other_skill_skips_rcc_prompt(env, te
     with request_owner_scope("v_alice"), request_conversation_scope(cid2):
         active_out = chat._apply_rcc_active_round(messages, cid2, "project-guide")
         assert len(active_out) == 3 and "【当前 RCC 轮次" in active_out[1].content
+
+
+# ----------------------------------------------------------------------
+# P1-3：_message_recap / end_mechanism 草稿暂存自愈 + review 修复 freeze 暂存
+# ----------------------------------------------------------------------
+
+
+def _draft_staging_dirs(rdir: Path) -> list[Path]:
+    if not rdir.is_dir():
+        return []
+    return sorted(p for p in rdir.iterdir() if p.name.startswith(".draft-staging-") and p.is_dir())
+
+
+def test_p1_3_recap_commit_failure_cleans_staging_and_switch_failure_heals_on_freeze(env, monkeypatch):
+    svc, _ = make_service(env, validator_runner=_ok_runner)
+    cid = env.create_conversation("v_alice")
+    rid = svc.start(conversation_id=cid, owner_key="v_alice", mode="独立模拟")["round_id"]
+    svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="角色是谁？")
+    svc.end_clarification(round_id=rid, conversation_id=cid, owner_key="v_alice")
+    rdir = get_round_dir(env, rid)
+
+    # 1) 阶段 3 commit 失败：清理 .draft-staging-*，正式文件零泄漏
+    orig_commit = Session.commit
+    state = {"fail_once": True}
+
+    def fail_once_commit(self: Session):
+        if state["fail_once"] and list(rdir.glob(".draft-staging-*")):
+            state["fail_once"] = False
+            raise RuntimeError("simulated draft stage-3 commit failure")
+        return orig_commit(self)
+
+    monkeypatch.setattr(Session, "commit", fail_once_commit)
+    with pytest.raises(RccError):
+        svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="我的复述")
+    assert env.round_row(rid).state == "recapping"
+    assert _draft_staging_dirs(rdir) == []
+    assert not (rdir / "handoff.md").exists()
+    assert not (rdir / "handoff.json").exists()
+    assert not (rdir / "delivery-review.md").exists()
+
+    # 2) 阶段 4 切换中途崩溃：保留 .draft-staging-*；随后直接调用 freeze 自动自愈并冻结成功
+    orig_switch = svc._switch_staged_draft_files
+
+    def partial_draft_switch(round_dir: str, staging_dir: str) -> None:
+        os.replace(
+            os.path.join(staging_dir, "handoff.md"),
+            os.path.join(round_dir, "handoff.md"),
+        )
+        raise OSError("simulated crash after moving handoff.md")
+
+    monkeypatch.setattr(svc, "_switch_staged_draft_files", partial_draft_switch)
+    with pytest.raises(RccError) as excinfo:
+        svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="我的复述")
+    assert "database" in excinfo.value.completed
+    assert env.round_row(rid).state == "handoff_draft"
+    assert (rdir / "handoff.md").is_file()
+    assert not (rdir / "handoff.json").exists()
+    assert not (rdir / "delivery-review.md").exists()
+    assert len(_draft_staging_dirs(rdir)) == 1
+
+    monkeypatch.setattr(svc, "_switch_staged_draft_files", orig_switch)
+    frozen = svc.freeze(
+        round_id=rid, conversation_id=cid, owner_key="v_alice", confirmed=True, time_tier="60min"
+    )
+    assert frozen["ok"] is True and frozen["state"] == "handoff_frozen"
+    assert (rdir / "handoff.md").is_file()
+    assert (rdir / "handoff.json").is_file()
+    assert (rdir / "delivery-review.md").is_file()
+    assert _draft_staging_dirs(rdir) == []
+
+
+def test_p1_3_end_mechanism_switch_failure_heals_on_idempotent_retry(env, monkeypatch):
+    svc, _ = make_service(env, validator_runner=_ok_runner)
+    cid = env.create_conversation("v_alice")
+    rid = svc.start(conversation_id=cid, owner_key="v_alice", mode="机制特训")["round_id"]
+    svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="边界是什么？")
+    svc.end_clarification(round_id=rid, conversation_id=cid, owner_key="v_alice")
+    svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="机制复述")
+    svc.message(round_id=rid, conversation_id=cid, owner_key="v_alice", text="我来讲状态机")
+    rdir = get_round_dir(env, rid)
+
+    orig_switch = svc._switch_staged_draft_files
+
+    def fail_switch(round_dir: str, staging_dir: str) -> None:
+        raise OSError("simulated crash before replacing draft files")
+
+    monkeypatch.setattr(svc, "_switch_staged_draft_files", fail_switch)
+    with pytest.raises(RccError) as excinfo:
+        svc.end_mechanism(round_id=rid, conversation_id=cid, owner_key="v_alice")
+    assert "database" in excinfo.value.completed
+    assert env.round_row(rid).state == "handoff_draft"
+    assert len(_draft_staging_dirs(rdir)) == 1
+    assert not (rdir / "handoff.md").exists()
+
+    # 幂等重试 end_mechanism 自动补齐切换并清理暂存目录
+    monkeypatch.setattr(svc, "_switch_staged_draft_files", orig_switch)
+    retried = svc.end_mechanism(round_id=rid, conversation_id=cid, owner_key="v_alice")
+    assert retried["ok"] is True and retried.get("idempotent") is True
+    assert (rdir / "handoff.md").is_file()
+    assert (rdir / "handoff.json").is_file()
+    assert (rdir / "delivery-review.md").is_file()
+    assert _draft_staging_dirs(rdir) == []
+
+
+def test_p1_3_review_repairs_matching_freeze_staging_and_still_rejects_tampering(env, monkeypatch):
+    # 1) freeze 阶段 4 中断后直接调用 review → 自动修复并成功复盘
+    svc, _ = make_service(env, validator_runner=_ok_runner)
+    cid, rid = _to_draft(svc, env)
+    rdir = get_round_dir(env, rid)
+    orig_switch = svc._switch_staged_freeze_files
+
+    def partial_freeze_switch(round_dir: str, staging_dir: str, md_hash: str, json_hash: str) -> None:
+        os.replace(
+            os.path.join(staging_dir, "handoff.md"),
+            os.path.join(round_dir, "handoff.md"),
+        )
+        raise OSError("simulated freeze switch crash")
+
+    monkeypatch.setattr(svc, "_switch_staged_freeze_files", partial_freeze_switch)
+    with pytest.raises(RccError):
+        svc.freeze(
+            round_id=rid, conversation_id=cid, owner_key="v_alice", confirmed=True, time_tier="60min"
+        )
+    assert env.round_row(rid).state == "handoff_frozen"
+    assert len(_staging_dirs(rdir)) == 1
+
+    monkeypatch.setattr(svc, "_switch_staged_freeze_files", orig_switch)
+    rev = svc.review(round_id=rid, conversation_id=cid, owner_key="v_alice")
+    assert rev["ok"] is True and rev["state"] == "awaiting_mvp"
+    row = env.round_row(rid)
+    assert _sha256_bytes((rdir / "handoff.md").read_bytes()) == row.handoff_md_sha256
+    assert _sha256_bytes((rdir / "handoff.json").read_bytes()) == row.handoff_json_sha256
+    assert _staging_dirs(rdir) == []
+
+    # 2) 真篡改 handoff 且无匹配暂存目录 → review 依然拒绝
+    cid2, rid2 = _to_draft(svc, env)
+    rdir2 = get_round_dir(env, rid2)
+    svc.freeze(
+        round_id=rid2, conversation_id=cid2, owner_key="v_alice", confirmed=True, time_tier="60min"
+    )
+    (rdir2 / "handoff.md").write_text("tampered content\n", encoding="utf-8")
+    with pytest.raises(RccConflictError, match="已被修改"):
+        svc.review(round_id=rid2, conversation_id=cid2, owner_key="v_alice")
+    assert env.round_row(rid2).state == "handoff_frozen"
